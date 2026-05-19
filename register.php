@@ -1,44 +1,133 @@
 <?php
+// ── Security Headers ──────────────────────────────────────────────────────────
+header('X-Frame-Options: DENY');
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; img-src 'self' data:;");
+
 session_start();
 include 'db.php';
 
 $error = "";
-$success = "";
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $first_name = trim($_POST['first_name']);
-    $last_name  = trim($_POST['last_name']);
-    $course     = trim($_POST['course']);
-    $email      = trim($_POST['email']);
-    $username   = trim($_POST['username']);
-    $password   = $_POST['password'];
-    $confirm    = $_POST['confirm_password'];
+// ── CSRF Token Generation ─────────────────────────────────────────────────────
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['csrf_token'];
 
-    if (empty($first_name) || empty($last_name) || empty($username) || empty($password)) {
-        $error = "First name, last name, username and password are required.";
-    } elseif ($password !== $confirm) {
-        $error = "Passwords do not match.";
-    } elseif (strlen($password) < 6) {
-        $error = "Password must be at least 6 characters.";
+// ── Rate Limiting (5 attempts per IP per 15 minutes) ─────────────────────────
+$ip         = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+$rl_key     = 'reg_attempts_' . md5($ip);
+$rl_window  = 900;  // 15 minutes
+$rl_limit   = 5;
+
+if (!isset($_SESSION[$rl_key])) {
+    $_SESSION[$rl_key] = ['count' => 0, 'start' => time()];
+}
+if ((time() - $_SESSION[$rl_key]['start']) > $rl_window) {
+    $_SESSION[$rl_key] = ['count' => 0, 'start' => time()];
+}
+
+// ── POST Handler ──────────────────────────────────────────────────────────────
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+
+    // CSRF check
+    if (
+        empty($_POST['csrf_token']) ||
+        !hash_equals($csrf_token, $_POST['csrf_token'])
+    ) {
+        http_response_code(403);
+        die("Invalid request.");
+    }
+
+    // Rate limit check
+    if ($_SESSION[$rl_key]['count'] >= $rl_limit) {
+        $error = "Too many registration attempts. Please try again later.";
     } else {
-        $check = $pdo->prepare("SELECT id FROM users WHERE username = ?");
-        $check->execute([$username]);
-        if ($check->fetch()) {
-            $error = "Username already taken. Please choose another.";
-        } else {
+        $_SESSION[$rl_key]['count']++;
+
+        // ── Sanitize & validate inputs ────────────────────────────────────────
+        $first_name = strip_tags(trim($_POST['first_name'] ?? ''));
+        $last_name  = strip_tags(trim($_POST['last_name']  ?? ''));
+        $course     = strip_tags(trim($_POST['course']     ?? ''));
+        $email      = trim($_POST['email']    ?? '');
+        $username   = trim($_POST['username'] ?? '');
+        $password   = $_POST['password']         ?? '';
+        $confirm    = $_POST['confirm_password'] ?? '';
+
+        // Length limits
+        if (
+            strlen($first_name) > 50 || strlen($last_name) > 50 ||
+            strlen($username)   > 30 || strlen($email)     > 100
+        ) {
+            $error = "One or more fields exceed the maximum allowed length.";
+        }
+        // Required fields
+        elseif (empty($first_name) || empty($last_name) || empty($username) || empty($password)) {
+            $error = "First name, last name, username, and password are required.";
+        }
+        // Username: alphanumeric + underscore only
+        elseif (!preg_match('/^[a-zA-Z0-9_]{3,30}$/', $username)) {
+            $error = "Username must be 3–30 characters and contain only letters, numbers, or underscores.";
+        }
+        // Email format
+        elseif (!empty($email) && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $error = "Please enter a valid email address.";
+        }
+        // Password match
+        elseif ($password !== $confirm) {
+            $error = "Passwords do not match.";
+        }
+        // Password minimum length only — no complexity required
+        elseif (strlen($password) < 6) {
+            $error = "Password must be at least 6 characters.";
+        }
+        // Course whitelist
+        elseif (!empty($course) && !in_array($course, ['BSIT', 'BSIS'], true)) {
+            $error = "Invalid course selection.";
+        }
+        else {
+            // ── Duplicate checks (combine to avoid user enumeration) ──────────
+            $check = $pdo->prepare("SELECT id FROM users WHERE username = ? LIMIT 1");
+            $check->execute([$username]);
+            $usernameTaken = (bool)$check->fetch();
+
+            $emailTaken = false;
             if (!empty($email)) {
-                $checkEmail = $pdo->prepare("SELECT id FROM users WHERE email = ?");
+                $checkEmail = $pdo->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
                 $checkEmail->execute([$email]);
-                if ($checkEmail->fetch()) {
-                    $error = "Email already registered.";
-                }
+                $emailTaken = (bool)$checkEmail->fetch();
             }
 
-            if (empty($error)) {
-                $hashed = password_hash($password, PASSWORD_DEFAULT);
-                $stmt = $pdo->prepare("INSERT INTO users (first_name, last_name, course, email, username, password, role) VALUES (?, ?, ?, ?, ?, ?, 'student')");
-                $stmt->execute([$first_name, $last_name, $course ?: null, $email ?: null, $username, $hashed]);
-                $success = "Account created! You can now log in.";
+            if ($usernameTaken || $emailTaken) {
+                // Generic message — don't reveal which one specifically
+                $error = "That username or email is already registered. Please try another.";
+            } else {
+                // ── Insert new user ───────────────────────────────────────────
+                $hashed = password_hash($password, PASSWORD_BCRYPT, ['cost' => 12]);
+                $stmt   = $pdo->prepare(
+                    "INSERT INTO users (first_name, last_name, course, email, username, password, role)
+                    VALUES (?, ?, ?, ?, ?, ?, 'student')"
+                );
+                $stmt->execute([
+                    $first_name,
+                    $last_name,
+                    $course ?: null,
+                    $email  ?: null,
+                    $username,
+                    $hashed,
+                ]);
+
+                // Regenerate session ID to prevent fixation
+                session_regenerate_id(true);
+
+                // Reset rate-limit counter on success
+                $_SESSION[$rl_key] = ['count' => 0, 'start' => time()];
+
+                $_SESSION['register_success'] = "Account created successfully! You can now log in.";
+                header("Location: login.php");
+                exit();
             }
         }
     }
@@ -162,7 +251,6 @@ body{
     linear-gradient(180deg,rgba(2,10,28,.22) 0%,transparent 18%,transparent 82%,rgba(2,10,28,.24) 100%);
 }
 
-/* ── CENTERED WRAPPER ── */
 .wrapper{
   position:relative;
   z-index:10;
@@ -231,9 +319,11 @@ input:focus, select:focus{
 }
 
 .error{background:rgba(220,50,50,.18);border:1px solid rgba(255,100,100,.35);color:#ffb3b3;font-size:.82rem;padding:10px 14px;border-radius:9px;margin-bottom:16px;text-align:center;}
-.success{background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.35);color:#86efac;font-size:.82rem;padding:10px 14px;border-radius:9px;margin-bottom:16px;text-align:center;}
-.success a{color:#38bdf8;font-weight:600;text-decoration:none;}
-.success a:hover{text-decoration:underline;}
+
+/* Password strength meter */
+.pw-meter{margin:-10px 0 16px;height:4px;border-radius:2px;background:rgba(255,255,255,.10);overflow:hidden;}
+.pw-meter-bar{height:100%;width:0%;border-radius:2px;transition:width .3s,background .3s;}
+.pw-hint{font-size:.70rem;color:rgba(255,255,255,.38);margin-top:4px;margin-bottom:12px;}
 
 button[type="submit"]{
   width:100%;padding:12px;
@@ -299,23 +389,23 @@ button[type="submit"]:active{transform:translateY(0)}
     <h2>Create Account</h2>
 
     <?php if (!empty($error)): ?>
-      <p class="error"><?php echo htmlspecialchars($error); ?></p>
-    <?php endif; ?>
-    <?php if (!empty($success)): ?>
-      <p class="success"><?php echo htmlspecialchars($success); ?> <a href="login.php">Log in here</a></p>
+      <p class="error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></p>
     <?php endif; ?>
 
-    <form method="POST">
+    <form method="POST" autocomplete="off" novalidate>
+      <!-- CSRF Token -->
+      <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+
       <div class="row-2">
         <div>
           <label>First Name</label>
-          <input type="text" name="first_name" placeholder="Juan"
-                 value="<?php echo htmlspecialchars($_POST['first_name'] ?? ''); ?>" required>
+          <input type="text" name="first_name" placeholder="Juan" maxlength="50"
+                value="<?php echo htmlspecialchars($_POST['first_name'] ?? '', ENT_QUOTES, 'UTF-8'); ?>" required>
         </div>
         <div>
           <label>Last Name</label>
-          <input type="text" name="last_name" placeholder="dela Cruz"
-                 value="<?php echo htmlspecialchars($_POST['last_name'] ?? ''); ?>" required>
+          <input type="text" name="last_name" placeholder="dela Cruz" maxlength="50"
+                value="<?php echo htmlspecialchars($_POST['last_name'] ?? '', ENT_QUOTES, 'UTF-8'); ?>" required>
         </div>
       </div>
 
@@ -327,18 +417,21 @@ button[type="submit"]:active{transform:translateY(0)}
       </select>
 
       <label>Email</label>
-      <input type="email" name="email" placeholder="juan@email.com"
-             value="<?php echo htmlspecialchars($_POST['email'] ?? ''); ?>">
+      <input type="email" name="email" placeholder="juan@email.com" maxlength="100"
+            value="<?php echo htmlspecialchars($_POST['email'] ?? '', ENT_QUOTES, 'UTF-8'); ?>">
 
       <label>Username</label>
-      <input type="text" name="username" placeholder="username"
-             value="<?php echo htmlspecialchars($_POST['username'] ?? ''); ?>" required>
+      <input type="text" name="username" placeholder="3–30 chars, letters/numbers/_" maxlength="30"
+            pattern="[a-zA-Z0-9_]{3,30}"
+            value="<?php echo htmlspecialchars($_POST['username'] ?? '', ENT_QUOTES, 'UTF-8'); ?>" required>
 
       <label>Password</label>
-      <input type="password" name="password" placeholder="At least 6 characters" required>
+      <input type="password" name="password" id="password" placeholder="At least 6 characters" required autocomplete="new-password">
+      <div class="pw-meter"><div class="pw-meter-bar" id="pwBar"></div></div>
+      <p class="pw-hint" id="pwHint">Must be at least 6 characters.</p>
 
       <label>Confirm Password</label>
-      <input type="password" name="confirm_password" placeholder="Re-enter password" required>
+      <input type="password" name="confirm_password" placeholder="Re-enter password" required autocomplete="new-password">
 
       <button type="submit">Register</button>
     </form>
@@ -346,6 +439,35 @@ button[type="submit"]:active{transform:translateY(0)}
     <p class="login-link">Already have an account? <a href="login.php">Log in here</a></p>
   </div>
 </div>
+
+<script>
+// ── Password strength meter (client-side UX only, not a security control) ─────
+(function () {
+  var pw = document.getElementById('password');
+  var bar = document.getElementById('pwBar');
+  var hint = document.getElementById('pwHint');
+  if (!pw) return;
+
+  pw.addEventListener('input', function () {
+    var v = pw.value, score = 0;
+    if (v.length >= 6)  score++;
+    if (v.length >= 10) score++;
+    if (/[A-Z]/.test(v)) score++;
+    if (/[0-9]/.test(v)) score++;
+    if (/[^A-Za-z0-9]/.test(v)) score++;
+
+    var pct   = Math.min(score / 5 * 100, 100);
+    var color = score <= 1 ? '#f87171' : score <= 2 ? '#fb923c' : score <= 3 ? '#facc15' : '#4ade80';
+    var label = score <= 1 ? 'Weak' : score <= 2 ? 'Fair' : score <= 3 ? 'Good' : 'Strong';
+
+    bar.style.width      = pct + '%';
+    bar.style.background = color;
+    // ── FIXED: hint now only requires 6+ characters, no complexity message ──
+    hint.textContent     = v.length ? label : 'Must be at least 6 characters.';
+    hint.style.color     = v.length ? color : 'rgba(255,255,255,.38)';
+  });
+})();
+</script>
 
 <script>
 (function(){

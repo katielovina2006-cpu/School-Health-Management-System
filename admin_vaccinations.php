@@ -9,62 +9,183 @@ if (($_SESSION['role'] ?? 'student') !== 'admin') { header("Location: student_da
 $user_id = $_SESSION['user_id'];
 $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
 $stmt->execute([$user_id]);
-$admin = $stmt->fetch();
-$fullname = trim($admin['first_name'] . ' ' . $admin['last_name']);
-$initial  = strtoupper(substr($fullname, 0, 1));
+$admin    = $stmt->fetch();
+$fullname = trim(($admin['first_name'] ?? '') . ' ' . ($admin['last_name'] ?? ''));
+$initial  = strtoupper(substr($fullname ?: 'A', 0, 1));
 
-$success = $error = "";
+// ══════════════════════════════════════════════════════════════════
+//  AJAX HANDLER
+// ══════════════════════════════════════════════════════════════════
+$is_ajax = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) &&
+            strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
+           || isset($_POST['ajax']);
 
-// ── Handle Add ──
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add') {
-    $uid      = (int)$_POST['user_id'];
-    $vaccine  = trim($_POST['vaccine_name']);
-    $date     = $_POST['date_given'];
-    $admin_by = trim($_POST['administered_by']);
-    $status   = $_POST['status'];
-    $notes    = trim($_POST['notes']);
+if ($is_ajax && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    header('Content-Type: application/json');
+    $action = trim($_POST['action'] ?? '');
 
-    if (!$uid || empty($vaccine)) {
-        $error = "Student and vaccine name are required.";
-    } else {
-        $pdo->prepare("INSERT INTO vaccinations (user_id, vaccine_name, date_given, administered_by, status, notes) VALUES (?,?,?,?,?,?)")
-            ->execute([$uid, $vaccine, $date ?: null, $admin_by ?: null, $status, $notes ?: null]);
-        $success = "Vaccination record added successfully!";
+    function fetchVaxRow($pdo, $vid) {
+        $q = $pdo->prepare(
+            "SELECT v.id AS vax_id, v.user_id, v.vaccine_name, v.date_given,
+                    v.administered_by, v.status, v.notes,
+                    u.first_name, u.last_name
+             FROM vaccinations v
+             JOIN users u ON u.id = v.user_id
+             WHERE v.id = ?"
+        );
+        $q->execute([$vid]);
+        $row = $q->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            $row['id'] = $row['vax_id'];
+        }
+        return $row;
     }
-}
 
-// ── Handle Delete ──
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete') {
-    $vid = (int)$_POST['vax_id'];
-    if ($vid) {
-        $pdo->prepare("DELETE FROM vaccinations WHERE id = ?")->execute([$vid]);
-        $success = "Vaccination record deleted.";
+    // ── ADD ──
+    if ($action === 'add') {
+        $uid      = (int)($_POST['user_id'] ?? 0);
+        $vaccine  = trim($_POST['vaccine_name'] ?? '');
+        $date     = trim($_POST['date_given'] ?? '');
+        $admin_by = trim($_POST['administered_by'] ?? '');
+        $status   = trim($_POST['status'] ?? 'Done');
+        $notes    = trim($_POST['notes'] ?? '');
+
+        if (!$uid || $vaccine === '') {
+            echo json_encode(['ok' => false, 'msg' => 'Student and vaccine name are required.']);
+            exit();
+        }
+
+        try {
+            $pdo->prepare(
+                "INSERT INTO vaccinations (user_id, vaccine_name, date_given, administered_by, status, notes)
+                 VALUES (?, ?, ?, ?, ?, ?)"
+            )->execute([
+                $uid,
+                $vaccine,
+                $date     !== '' ? $date     : null,
+                $admin_by !== '' ? $admin_by : null,
+                $status,
+                $notes    !== '' ? $notes    : null,
+            ]);
+            $new_id = $pdo->lastInsertId();
+            $row    = fetchVaxRow($pdo, $new_id);
+            echo json_encode(['ok' => true, 'msg' => 'Vaccination record added successfully!', 'row' => $row]);
+        } catch (PDOException $e) {
+            echo json_encode(['ok' => false, 'msg' => 'Database error: ' . $e->getMessage()]);
+        }
+        exit();
     }
+
+    // ── EDIT ──
+    if ($action === 'edit') {
+        $vid      = (int)($_POST['vax_id'] ?? 0);
+        $vaccine  = trim($_POST['vaccine_name'] ?? '');
+        $date     = trim($_POST['date_given'] ?? '');
+        $admin_by = trim($_POST['administered_by'] ?? '');
+        $status   = trim($_POST['status'] ?? 'Done');
+        $notes    = trim($_POST['notes'] ?? '');
+
+        if (!$vid || $vaccine === '') {
+            echo json_encode(['ok' => false, 'msg' => 'Vaccine name is required.']);
+            exit();
+        }
+
+        try {
+            $pdo->prepare(
+                "UPDATE vaccinations
+                 SET vaccine_name=?, date_given=?, administered_by=?, status=?, notes=?
+                 WHERE id=?"
+            )->execute([
+                $vaccine,
+                $date     !== '' ? $date     : null,
+                $admin_by !== '' ? $admin_by : null,
+                $status,
+                $notes    !== '' ? $notes    : null,
+                $vid,
+            ]);
+            $row = fetchVaxRow($pdo, $vid);
+            echo json_encode(['ok' => true, 'msg' => 'Vaccination record updated successfully!', 'row' => $row]);
+        } catch (PDOException $e) {
+            echo json_encode(['ok' => false, 'msg' => 'Database error: ' . $e->getMessage()]);
+        }
+        exit();
+    }
+
+    // ── DELETE ──
+    if ($action === 'delete') {
+        $vid = (int)($_POST['vax_id'] ?? 0);
+        if (!$vid) {
+            echo json_encode(['ok' => false, 'msg' => 'Invalid ID.']);
+            exit();
+        }
+        try {
+            $pdo->prepare("DELETE FROM vaccinations WHERE id = ?")->execute([$vid]);
+            echo json_encode(['ok' => true, 'msg' => 'Vaccination record deleted.', 'vax_id' => $vid]);
+        } catch (PDOException $e) {
+            echo json_encode(['ok' => false, 'msg' => 'Database error: ' . $e->getMessage()]);
+        }
+        exit();
+    }
+
+    echo json_encode(['ok' => false, 'msg' => 'Unknown action.']);
+    exit();
 }
 
 // ── Fetch students for dropdown ──
-$students = $pdo->query("SELECT id, first_name, last_name FROM users WHERE role='student' ORDER BY last_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$students = $pdo->query(
+    "SELECT id, first_name, last_name FROM users WHERE role='student' ORDER BY last_name ASC, first_name ASC"
+)->fetchAll(PDO::FETCH_ASSOC);
 
-// ── Fetch all vaccinations with student name ──
+// ── Fetch ALL vaccinations ──
 $filter_student = isset($_GET['student_id']) ? (int)$_GET['student_id'] : 0;
-if ($filter_student) {
-    $vax_stmt = $pdo->prepare("
-        SELECT v.*, u.first_name, u.last_name
-        FROM vaccinations v
-        JOIN users u ON u.id = v.user_id
-        WHERE v.user_id = ?
-        ORDER BY v.date_given DESC
-    ");
-    $vax_stmt->execute([$filter_student]);
-} else {
-    $vax_stmt = $pdo->query("
-        SELECT v.*, u.first_name, u.last_name
-        FROM vaccinations v
-        JOIN users u ON u.id = v.user_id
-        ORDER BY v.date_given DESC
-    ");
+$today_php = date('Y-m-d');
+
+try {
+    if ($filter_student) {
+        $vax_stmt = $pdo->prepare(
+            "SELECT v.id AS vax_id, v.user_id, v.vaccine_name, v.date_given,
+                    v.administered_by, v.status, v.notes,
+                    u.first_name, u.last_name
+             FROM vaccinations v
+             JOIN users u ON u.id = v.user_id
+             WHERE v.user_id = :uid
+             ORDER BY v.date_given DESC"
+        );
+        $vax_stmt->execute([':uid' => $filter_student]);
+    } else {
+        $vax_stmt = $pdo->prepare(
+            "SELECT v.id AS vax_id, v.user_id, v.vaccine_name, v.date_given,
+                    v.administered_by, v.status, v.notes,
+                    u.first_name, u.last_name
+             FROM vaccinations v
+             JOIN users u ON u.id = v.user_id
+             ORDER BY v.date_given DESC"
+        );
+        $vax_stmt->execute();
+    }
+    $all_rows = $vax_stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    // ── Split into ACTIVE (current/future/null date) vs PAST ──
+    $active_rows = [];
+    $past_rows   = [];
+
+    foreach ($all_rows as $row) {
+        $date   = $row['date_given'] ?? null;
+        $status = $row['status'];
+
+        // PAST: has a date that is strictly before today
+        if (!empty($date) && $date < $today_php) {
+            $past_rows[] = $row;
+        } else {
+            // ACTIVE: no date, or date is today/future
+            $active_rows[] = $row;
+        }
+    }
+
+} catch (PDOException $e) {
+    $active_rows = [];
+    $past_rows   = [];
 }
-$vaccinations = $vax_stmt->fetchAll(PDO::FETCH_ASSOC);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -77,7 +198,6 @@ $vaccinations = $vax_stmt->fetchAll(PDO::FETCH_ASSOC);
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{--navy:#020c1b;--sky:#38bdf8;--blue:#3b82f6;--indigo:#6366f1;--cyan:#22d3ee;}
 body{font-family:'DM Sans',sans-serif;background:var(--navy);color:#fff;min-height:100vh;display:flex;overflow-x:hidden;}
-
 #c1,#c2,#c3{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;}
 #c1{z-index:0}#c2{z-index:1}#c3{z-index:2}
 .hex{position:fixed;inset:0;z-index:3;pointer-events:none;background-image:repeating-linear-gradient(60deg,rgba(56,189,248,.030) 0,rgba(56,189,248,.030) 1px,transparent 0,transparent 50%),repeating-linear-gradient(120deg,rgba(56,189,248,.030) 0,rgba(56,189,248,.030) 1px,transparent 0,transparent 50%),repeating-linear-gradient(0deg,rgba(56,189,248,.012) 0,rgba(56,189,248,.012) 1px,transparent 0,transparent 50%);background-size:44px 76px;animation:hexDrift 50s linear infinite;}
@@ -143,8 +263,18 @@ nav a:hover,nav a.active{color:#fff;background:rgba(99,102,241,.15);border-left-
 .section{background:rgba(4,18,46,0.65);border:1px solid rgba(56,189,248,.18);border-radius:14px;padding:24px;margin-bottom:24px;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);position:relative;overflow:hidden;isolation:isolate;box-shadow:0 4px 30px rgba(0,0,0,.35),inset 0 1px 0 rgba(56,189,248,.08);animation:fadeUp .7s cubic-bezier(.22,.68,0,1.2) both;animation-delay:.15s;transition:border-color .2s;}
 .section:hover{border-color:rgba(56,189,248,.30);}
 .section::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(99,102,241,.6),rgba(56,189,248,.4),transparent);pointer-events:none;z-index:0;}
+
+/* Past section gets an amber/muted accent */
+.section-past{border-color:rgba(245,158,11,.18);}
+.section-past::before{background:linear-gradient(90deg,transparent,rgba(245,158,11,.50),rgba(234,179,8,.35),transparent);}
+.section-past:hover{border-color:rgba(245,158,11,.32);}
+
 .section-title{font-family:'Playfair Display',serif;font-size:1.05rem;color:#fff;margin-bottom:18px;display:flex;align-items:center;gap:8px;position:relative;z-index:1;}
 .section-title::after{content:'';flex:1;height:1px;background:linear-gradient(90deg,rgba(99,102,241,.3),transparent);}
+.section-past .section-title::after{background:linear-gradient(90deg,rgba(245,158,11,.3),transparent);}
+
+/* Past section read-only notice */
+.readonly-notice{display:inline-flex;align-items:center;gap:6px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.25);color:#fcd34d;border-radius:7px;padding:5px 12px;font-size:.74rem;font-weight:600;margin-bottom:16px;position:relative;z-index:1;}
 
 /* ── Form ── */
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;position:relative;z-index:1;}
@@ -157,6 +287,17 @@ select option{background:#020c1b;}
 textarea{resize:vertical;min-height:70px;}
 .btn{padding:11px 24px;background:linear-gradient(135deg,#4f46e5,#6366f1);border:none;border-radius:9px;color:#fff;font-size:.90rem;font-weight:600;cursor:pointer;transition:opacity .2s,transform .15s;box-shadow:0 4px 20px rgba(99,102,241,.25);position:relative;z-index:1;}
 .btn:hover{opacity:.88;transform:translateY(-1px);}
+.btn:disabled{opacity:.5;cursor:not-allowed;transform:none;}
+
+/* ── Toast ── */
+#toast-container{position:fixed;top:22px;right:24px;z-index:9999;display:flex;flex-direction:column;gap:10px;pointer-events:none;}
+.toast{padding:13px 20px;border-radius:10px;font-size:.87rem;font-weight:500;max-width:360px;display:flex;align-items:center;gap:10px;pointer-events:auto;animation:toastIn .35s cubic-bezier(.22,.68,0,1.2) both;box-shadow:0 8px 30px rgba(0,0,0,.4);}
+.toast.success{background:rgba(4,30,50,.95);border:1px solid rgba(34,197,94,.45);color:#86efac;}
+.toast.error{background:rgba(40,5,5,.95);border:1px solid rgba(255,100,100,.40);color:#fca5a5;}
+.toast-icon{font-size:1rem;flex-shrink:0;}
+.toast.hide{animation:toastOut .3s ease forwards;}
+@keyframes toastIn{from{opacity:0;transform:translateX(40px)}to{opacity:1;transform:translateX(0)}}
+@keyframes toastOut{to{opacity:0;transform:translateX(50px)}}
 
 /* ── Filter bar ── */
 .filter-bar{display:flex;gap:12px;margin-bottom:18px;align-items:center;position:relative;z-index:1;flex-wrap:wrap;}
@@ -168,27 +309,71 @@ textarea{resize:vertical;min-height:70px;}
 .btn-clear:hover{background:rgba(255,255,255,.14);color:#fff;}
 
 /* ── Table ── */
-table{width:100%;border-collapse:collapse;position:relative;z-index:1;}
-thead th{font-size:.72rem;letter-spacing:.10em;text-transform:uppercase;color:rgba(255,255,255,.45);padding:10px 14px;border-bottom:1px solid rgba(56,189,248,.15);text-align:left;}
+.table-wrap{overflow-x:auto;}
+table{width:100%;border-collapse:collapse;position:relative;z-index:1;min-width:680px;}
+thead th{font-size:.72rem;letter-spacing:.10em;text-transform:uppercase;color:rgba(255,255,255,.45);padding:10px 14px;border-bottom:1px solid rgba(56,189,248,.15);text-align:left;white-space:nowrap;}
+.section-past thead th{border-bottom-color:rgba(245,158,11,.15);}
 tbody tr{transition:background .15s;}
 tbody tr:hover{background:rgba(99,102,241,.10);}
-tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-bottom:1px solid rgba(255,255,255,.05);}
+.section-past tbody tr:hover{background:rgba(245,158,11,.06);}
+tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-bottom:1px solid rgba(255,255,255,.05);vertical-align:middle;}
+
+/* Past rows get slightly muted text */
+.past-row td{color:rgba(255,255,255,.60);}
+
 .empty-row td{text-align:center;color:rgba(255,255,255,.30);font-style:italic;padding:28px;}
 
 /* ── Badges ── */
 .badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:.72rem;font-weight:600;}
 .badge-green{background:rgba(34,197,94,.2);color:#86efac;border:1px solid rgba(34,197,94,.25);}
 .badge-yellow{background:rgba(234,179,8,.2);color:#fde047;border:1px solid rgba(234,179,8,.25);}
+.badge-blue{background:rgba(59,130,246,.2);color:#93c5fd;border:1px solid rgba(59,130,246,.25);}
 .badge-purple{background:rgba(99,102,241,.2);color:#a5b4fc;border:1px solid rgba(99,102,241,.25);}
+.badge-gray{background:rgba(100,116,139,.2);color:#94a3b8;border:1px solid rgba(100,116,139,.25);}
+.badge-amber{background:rgba(245,158,11,.15);color:#fcd34d;border:1px solid rgba(245,158,11,.25);}
 
-/* ── Alerts ── */
-.alert{padding:12px 16px;border-radius:9px;font-size:.87rem;margin-bottom:20px;position:relative;z-index:1;}
-.alert-success{background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.30);color:#86efac;}
-.alert-error{background:rgba(220,50,50,.15);border:1px solid rgba(255,100,100,.25);color:#fca5a5;}
-
-/* ── Delete btn ── */
-.btn-delete{padding:5px 12px;background:rgba(220,50,50,.15);border:1px solid rgba(255,100,100,.25);color:#fca5a5;border-radius:7px;font-size:.75rem;font-weight:600;cursor:pointer;transition:all .18s;position:relative;z-index:2;}
+/* ── Action buttons ── */
+.action-btns{display:flex;gap:6px;align-items:center;flex-wrap:nowrap;}
+.btn-edit{padding:5px 12px;background:rgba(56,189,248,.15);border:1px solid rgba(56,189,248,.30);color:#7dd3fc;border-radius:7px;font-size:.75rem;font-weight:600;cursor:pointer;transition:all .18s;white-space:nowrap;}
+.btn-edit:hover{background:rgba(56,189,248,.30);color:#fff;}
+.btn-delete{padding:5px 12px;background:rgba(220,50,50,.15);border:1px solid rgba(255,100,100,.25);color:#fca5a5;border-radius:7px;font-size:.75rem;font-weight:600;cursor:pointer;transition:all .18s;white-space:nowrap;}
 .btn-delete:hover{background:rgba(220,50,50,.35);color:#fff;}
+
+/* ── Read-only tag for past table ── */
+.readonly-tag{display:inline-block;padding:4px 10px;background:rgba(100,116,139,.15);border:1px solid rgba(100,116,139,.25);color:#64748b;border-radius:6px;font-size:.70rem;font-weight:600;letter-spacing:.06em;white-space:nowrap;}
+
+/* ── Collapse toggle ── */
+.collapse-toggle{background:none;border:none;color:rgba(255,255,255,.45);font-size:.80rem;cursor:pointer;display:flex;align-items:center;gap:5px;padding:0;transition:color .18s;margin-left:auto;}
+.collapse-toggle:hover{color:#fff;}
+.collapse-toggle .arrow{transition:transform .25s;}
+.collapse-toggle.collapsed .arrow{transform:rotate(-90deg);}
+.collapsible-body{overflow:hidden;transition:max-height .35s cubic-bezier(.4,0,.2,1), opacity .3s;}
+.collapsible-body.hidden{max-height:0!important;opacity:0;pointer-events:none;}
+
+/* ── Row animations ── */
+@keyframes rowIn{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:translateX(0)}}
+.row-new{animation:rowIn .4s ease both;}
+@keyframes rowFlash{0%{background:rgba(99,102,241,.30)}100%{background:transparent}}
+.row-flash{animation:rowFlash .7s ease;}
+
+/* ── Loading spinner ── */
+.btn-loading::after{content:'';display:inline-block;width:12px;height:12px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;margin-left:8px;vertical-align:middle;}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Modal overlay ── */
+.modal-overlay{position:fixed;inset:0;background:rgba(2,8,22,.82);backdrop-filter:blur(6px);z-index:1000;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .25s;}
+.modal-overlay.open{opacity:1;pointer-events:all;}
+.modal{background:rgba(4,18,46,0.97);border:1px solid rgba(56,189,248,.28);border-radius:16px;padding:28px 28px 24px;width:min(580px,95vw);position:relative;box-shadow:0 12px 60px rgba(0,0,0,.6),inset 0 1px 0 rgba(56,189,248,.10);transform:translateY(18px) scale(.97);transition:transform .28s cubic-bezier(.22,.68,0,1.2);}
+.modal-overlay.open .modal{transform:translateY(0) scale(1);}
+.modal::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(99,102,241,.7),rgba(56,189,248,.5),transparent);border-radius:16px 16px 0 0;}
+.modal-title{font-family:'Playfair Display',serif;font-size:1.1rem;color:#fff;margin-bottom:20px;display:flex;align-items:center;gap:8px;}
+.modal-close{position:absolute;top:16px;right:18px;background:rgba(255,255,255,.08);border:none;color:rgba(255,255,255,.55);border-radius:7px;width:30px;height:30px;font-size:1rem;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .18s;}
+.modal-close:hover{background:rgba(255,100,100,.2);color:#fca5a5;}
+.modal-actions{display:flex;gap:10px;margin-top:20px;justify-content:flex-end;}
+.btn-cancel{padding:10px 20px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:rgba(255,255,255,.65);border-radius:9px;font-size:.88rem;cursor:pointer;transition:all .18s;font-family:'DM Sans',sans-serif;}
+.btn-cancel:hover{background:rgba(255,255,255,.14);color:#fff;}
+
+@media(max-width:900px){.main{margin-left:0;padding:20px 14px;}.sidebar{display:none;}.form-grid{grid-template-columns:1fr;}}
 </style>
 </head>
 <body>
@@ -205,10 +390,12 @@ tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-b
 </div>
 <div class="or or1"></div><div class="or or2"></div><div class="or or3"></div><div class="or or4"></div>
 
+<div id="toast-container"></div>
+
 <!-- ── SIDEBAR ── -->
 <aside class="sidebar">
   <div class="sidebar-logo"><h2>HealthTrack</h2><p>ICAS Admin Panel</p></div>
-  <div class="avatar"><?= $initial ?></div>
+  <div class="avatar"><?= htmlspecialchars($initial) ?></div>
   <div class="sidebar-name"><?= htmlspecialchars($fullname) ?></div>
   <div class="sidebar-role">Administrator</div>
   <nav>
@@ -231,35 +418,201 @@ tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-b
   <!-- ADD FORM -->
   <div class="section">
     <div class="section-title">➕ Add Vaccination Record</div>
-    <?php if ($success): ?><div class="alert alert-success"><?= htmlspecialchars($success) ?></div><?php endif; ?>
-    <?php if ($error): ?><div class="alert alert-error"><?= htmlspecialchars($error) ?></div><?php endif; ?>
-    <form method="POST">
-      <input type="hidden" name="action" value="add">
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Student *</label>
+        <select id="add-user_id">
+          <option value="">— Select a student —</option>
+          <?php foreach ($students as $s): ?>
+            <option value="<?= (int)$s['id'] ?>"><?= htmlspecialchars($s['last_name'] . ', ' . $s['first_name']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Vaccine Name *</label>
+        <input type="text" id="add-vaccine_name" placeholder="e.g. COVID-19, Hepatitis B">
+      </div>
+      <div class="form-group">
+        <label>Date Given</label>
+        <input type="date" id="add-date_given">
+      </div>
+      <div class="form-group">
+        <label>Administered By</label>
+        <input type="text" id="add-administered_by" placeholder="Doctor / Clinic name">
+      </div>
+      <div class="form-group">
+        <label>Status</label>
+        <select id="add-status">
+          <option value="Done">Done</option>
+          <option value="Scheduled">Scheduled</option>
+          <option value="Pending">Pending</option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Notes</label>
+        <textarea id="add-notes" placeholder="Any additional notes..."></textarea>
+      </div>
+    </div>
+    <br>
+    <button class="btn" id="btn-add-submit" onclick="submitAdd()">➕ Add Vaccination</button>
+  </div>
+
+  <!-- ══════════════════════════════════════════
+       TABLE 1: ACTIVE RECORDS (editable)
+  ══════════════════════════════════════════ -->
+  <div class="section" style="animation-delay:.22s">
+    <div class="section-title">
+      📋 Active Vaccination Records
+      <span style="font-size:.78rem;font-weight:400;color:rgba(255,255,255,.40);font-family:'DM Sans',sans-serif;" id="active-count-label">
+        (<?= count($active_rows) ?> record<?= count($active_rows) !== 1 ? 's' : '' ?>)
+      </span>
+      <button class="collapse-toggle" id="active-toggle" onclick="toggleSection('active')">
+        <span class="arrow">▾</span> <span class="toggle-label">Collapse</span>
+      </button>
+    </div>
+
+    <div id="active-body" class="collapsible-body" style="max-height:9999px;opacity:1;">
+      <!-- Filter -->
+      <form method="GET" class="filter-bar">
+        <select name="student_id">
+          <option value="">All Students</option>
+          <?php foreach ($students as $s): ?>
+            <option value="<?= (int)$s['id'] ?>" <?= $filter_student === (int)$s['id'] ? 'selected' : '' ?>>
+              <?= htmlspecialchars($s['last_name'] . ', ' . $s['first_name']) ?>
+            </option>
+          <?php endforeach; ?>
+        </select>
+        <button type="submit" class="btn-sm btn-filter">🔍 Filter</button>
+        <?php if ($filter_student): ?>
+          <a href="admin_vaccinations.php" class="btn-sm btn-clear">✕ Clear</a>
+        <?php endif; ?>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Student</th>
+              <th>Vaccine</th>
+              <th>Date Given</th>
+              <th>Administered By</th>
+              <th>Status</th>
+              <th>Notes</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="active-tbody">
+            <?php if (empty($active_rows)): ?>
+              <tr class="empty-row" id="active-empty-row"><td colspan="7">No active vaccination records found.</td></tr>
+            <?php else: ?>
+              <?php foreach ($active_rows as $vax): ?>
+                <?php
+                  $vid = (int)$vax['vax_id'];
+                  $statusCls = ($vax['status'] === 'Done') ? 'badge-green'
+                             : (($vax['status'] === 'Scheduled') ? 'badge-blue' : 'badge-yellow');
+                ?>
+                <tr id="row-<?= $vid ?>" data-status="<?= htmlspecialchars($vax['status']) ?>">
+                  <td><span class="badge badge-purple"><?= htmlspecialchars($vax['last_name'] . ', ' . $vax['first_name']) ?></span></td>
+                  <td class="cell-vaccine"><?= htmlspecialchars($vax['vaccine_name']) ?></td>
+                  <td class="cell-date"><?= htmlspecialchars($vax['date_given'] ?? '—') ?></td>
+                  <td class="cell-adminby"><?= htmlspecialchars($vax['administered_by'] ?? '—') ?></td>
+                  <td class="cell-status"><span class="badge <?= $statusCls ?>"><?= htmlspecialchars($vax['status']) ?></span></td>
+                  <td class="cell-notes"><?= htmlspecialchars($vax['notes'] ?? '—') ?></td>
+                  <td>
+                    <div class="action-btns">
+                      <button class="btn-edit"   onclick="openEdit(<?= $vid ?>)">✏️ Edit</button>
+                      <button class="btn-delete" onclick="confirmDelete(<?= $vid ?>)">🗑 Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            <?php endif; ?>
+          </tbody>
+        </table>
+      </div>
+    </div><!-- /active-body -->
+  </div>
+
+  <!-- ══════════════════════════════════════════
+       TABLE 2: PAST RECORDS (read-only)
+  ══════════════════════════════════════════ -->
+  <div class="section section-past" style="animation-delay:.36s">
+    <div class="section-title">
+      🗂 Past Vaccination Records
+      <span style="font-size:.78rem;font-weight:400;color:rgba(255,255,255,.35);font-family:'DM Sans',sans-serif;">
+        (<?= count($past_rows) ?> record<?= count($past_rows) !== 1 ? 's' : '' ?>)
+      </span>
+      <button class="collapse-toggle" id="past-toggle" onclick="toggleSection('past')">
+        <span class="arrow">▾</span> <span class="toggle-label">Collapse</span>
+      </button>
+    </div>
+
+    <div id="past-body" class="collapsible-body" style="max-height:9999px;opacity:1;">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Student</th>
+              <th>Vaccine</th>
+              <th>Date Given</th>
+              <th>Administered By</th>
+              <th>Status</th>
+              <th>Notes</th>
+              <th>Access</th>
+            </tr>
+          </thead>
+          <tbody id="past-tbody">
+            <?php if (empty($past_rows)): ?>
+              <tr class="empty-row"><td colspan="7">No past vaccination records found.</td></tr>
+            <?php else: ?>
+              <?php foreach ($past_rows as $vax): ?>
+                <?php
+                  $vid = (int)$vax['vax_id'];
+                  $statusCls = ($vax['status'] === 'Done') ? 'badge-green'
+                             : (($vax['status'] === 'Scheduled') ? 'badge-gray' : 'badge-amber');
+                ?>
+                <tr class="past-row" id="past-row-<?= $vid ?>">
+                  <td><span class="badge badge-gray"><?= htmlspecialchars($vax['last_name'] . ', ' . $vax['first_name']) ?></span></td>
+                  <td><?= htmlspecialchars($vax['vaccine_name']) ?></td>
+                  <td><?= htmlspecialchars($vax['date_given'] ?? '—') ?></td>
+                  <td><?= htmlspecialchars($vax['administered_by'] ?? '—') ?></td>
+                  <td><span class="badge <?= $statusCls ?>"><?= htmlspecialchars($vax['status']) ?></span></td>
+                  <td><?= htmlspecialchars($vax['notes'] ?? '—') ?></td>
+                  <td><span class="badge badge-green">Done</span></td>
+                </tr>
+              <?php endforeach; ?>
+            <?php endif; ?>
+          </tbody>
+        </table>
+      </div>
+    </div><!-- /past-body -->
+  </div>
+
+</main>
+
+<!-- ── EDIT MODAL ── -->
+<div class="modal-overlay" id="edit-modal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeEdit()">✕</button>
+    <div class="modal-title">✏️ Edit Vaccination Record</div>
+    <div id="edit-modal-body">
+      <input type="hidden" id="edit-vax_id">
       <div class="form-grid">
         <div class="form-group">
-          <label>Student *</label>
-          <select name="user_id" required>
-            <option value="">— Select a student —</option>
-            <?php foreach ($students as $s): ?>
-              <option value="<?= $s['id'] ?>"><?= htmlspecialchars($s['last_name'] . ', ' . $s['first_name']) ?></option>
-            <?php endforeach; ?>
-          </select>
-        </div>
-        <div class="form-group">
           <label>Vaccine Name *</label>
-          <input type="text" name="vaccine_name" placeholder="e.g. COVID-19, Hepatitis B" required>
+          <input type="text" id="edit-vaccine_name" placeholder="e.g. COVID-19, Hepatitis B">
         </div>
         <div class="form-group">
           <label>Date Given</label>
-          <input type="date" name="date_given">
+          <input type="date" id="edit-date_given">
         </div>
         <div class="form-group">
           <label>Administered By</label>
-          <input type="text" name="administered_by" placeholder="Doctor / Clinic name">
+          <input type="text" id="edit-administered_by" placeholder="Doctor / Clinic name">
         </div>
         <div class="form-group">
           <label>Status</label>
-          <select name="status">
+          <select id="edit-status">
             <option value="Done">Done</option>
             <option value="Scheduled">Scheduled</option>
             <option value="Pending">Pending</option>
@@ -267,74 +620,375 @@ tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-b
         </div>
         <div class="form-group full">
           <label>Notes</label>
-          <textarea name="notes" placeholder="Any additional notes..."></textarea>
+          <textarea id="edit-notes" placeholder="Any additional notes..."></textarea>
         </div>
       </div>
-      <br>
-      <button class="btn" type="submit">➕ Add Vaccination</button>
-    </form>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeEdit()">Cancel</button>
+        <button class="btn" id="btn-edit-submit" onclick="submitEdit()">💾 Save Changes</button>
+      </div>
+    </div>
   </div>
-
-  <!-- VACCINATIONS TABLE -->
-  <div class="section" style="animation-delay:.28s">
-    <div class="section-title">📋 All Vaccination Records</div>
-
-    <!-- Filter by student -->
-    <form method="GET" class="filter-bar">
-      <select name="student_id">
-        <option value="">All Students</option>
-        <?php foreach ($students as $s): ?>
-          <option value="<?= $s['id'] ?>" <?= $filter_student === $s['id'] ? 'selected' : '' ?>>
-            <?= htmlspecialchars($s['last_name'] . ', ' . $s['first_name']) ?>
-          </option>
-        <?php endforeach; ?>
-      </select>
-      <button type="submit" class="btn-sm btn-filter">🔍 Filter</button>
-      <?php if ($filter_student): ?>
-        <a href="admin_vaccinations.php" class="btn-sm btn-clear">✕ Clear</a>
-      <?php endif; ?>
-    </form>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Student</th>
-          <th>Vaccine</th>
-          <th>Date Given</th>
-          <th>Administered By</th>
-          <th>Status</th>
-          <th>Notes</th>
-          <th>Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        <?php if (empty($vaccinations)): ?>
-          <tr class="empty-row"><td colspan="7">No vaccination records found.</td></tr>
-        <?php else: ?>
-          <?php foreach ($vaccinations as $vax): ?>
-            <tr>
-              <td><span class="badge badge-purple"><?= htmlspecialchars($vax['last_name'] . ', ' . $vax['first_name']) ?></span></td>
-              <td><?= htmlspecialchars($vax['vaccine_name']) ?></td>
-              <td><?= htmlspecialchars($vax['date_given'] ?? '—') ?></td>
-              <td><?= htmlspecialchars($vax['administered_by'] ?? '—') ?></td>
-              <td><span class="badge <?= $vax['status'] === 'Done' ? 'badge-green' : 'badge-yellow' ?>"><?= htmlspecialchars($vax['status']) ?></span></td>
-              <td><?= htmlspecialchars($vax['notes'] ?? '—') ?></td>
-              <td>
-                <form method="POST" onsubmit="return confirm('Delete this vaccination record?');" style="display:inline;">
-                  <input type="hidden" name="action" value="delete">
-                  <input type="hidden" name="vax_id" value="<?= $vax['id'] ?>">
-                  <button type="submit" class="btn-delete">🗑 Delete</button>
-                </form>
-              </td>
-            </tr>
-          <?php endforeach; ?>
-        <?php endif; ?>
-      </tbody>
-    </table>
-  </div>
-</main>
+</div>
 
 <script>
+// ── Today's date string YYYY-MM-DD ──
+var TODAY = (function(){
+  var n=new Date(), y=n.getFullYear(),
+      m=String(n.getMonth()+1).padStart(2,'0'),
+      d=String(n.getDate()).padStart(2,'0');
+  return y+'-'+m+'-'+d;
+})();
+
+// ══════════════════════════════════════════════
+//  TOAST
+// ══════════════════════════════════════════════
+function showToast(msg, type) {
+  var tc = document.getElementById('toast-container');
+  var t  = document.createElement('div');
+  t.className = 'toast ' + (type || 'success');
+  t.innerHTML = '<span class="toast-icon">' + (type === 'error' ? '❌' : '✅') + '</span>' + escH(msg);
+  tc.appendChild(t);
+  setTimeout(function() {
+    t.classList.add('hide');
+    setTimeout(function() { if (tc.contains(t)) tc.removeChild(t); }, 320);
+  }, 3800);
+}
+
+function escH(s) {
+  if (s == null) return '';
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ══════════════════════════════════════════════
+//  AJAX helper
+// ══════════════════════════════════════════════
+async function doAjax(data) {
+  var fd = new FormData();
+  fd.append('ajax', '1');
+  for (var k in data) { fd.append(k, data[k] != null ? data[k] : ''); }
+  var resp = await fetch(window.location.pathname, {
+    method: 'POST',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    body: fd
+  });
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  var text = await resp.text();
+  try { return JSON.parse(text); }
+  catch(e) { console.error('Non-JSON:', text); throw new Error('Server returned non-JSON'); }
+}
+
+// ══════════════════════════════════════════════
+//  Determine if a record belongs to PAST table
+//  (has a date strictly before today)
+// ══════════════════════════════════════════════
+function isPast(r) {
+  return r.date_given && r.date_given !== '' && r.date_given < TODAY;
+}
+
+// ══════════════════════════════════════════════
+//  Status badge HTML
+// ══════════════════════════════════════════════
+function statusBadge(s, past) {
+  var cls;
+  if (past) {
+    cls = s === 'Done' ? 'badge-green' : (s === 'Scheduled' ? 'badge-gray' : 'badge-amber');
+  } else {
+    cls = s === 'Done' ? 'badge-green' : (s === 'Scheduled' ? 'badge-blue' : 'badge-yellow');
+  }
+  return '<span class="badge ' + cls + '">' + escH(s) + '</span>';
+}
+
+// ══════════════════════════════════════════════
+//  Build ACTIVE table row
+// ══════════════════════════════════════════════
+function buildActiveRow(r) {
+  var vid   = r.id || r.vax_id;
+  var date  = r.date_given      || '—';
+  var by    = r.administered_by || '—';
+  var notes = r.notes           || '—';
+  return '<tr id="row-' + vid + '" class="row-new" data-status="' + escH(r.status) + '">'
+    + '<td><span class="badge badge-purple">' + escH(r.last_name + ', ' + r.first_name) + '</span></td>'
+    + '<td class="cell-vaccine">'  + escH(r.vaccine_name) + '</td>'
+    + '<td class="cell-date">'     + escH(date)           + '</td>'
+    + '<td class="cell-adminby">'  + escH(by)             + '</td>'
+    + '<td class="cell-status">'   + statusBadge(r.status, false) + '</td>'
+    + '<td class="cell-notes">'    + escH(notes)          + '</td>'
+    + '<td><div class="action-btns">'
+    +   '<button class="btn-edit"   onclick="openEdit('   + vid + ')">✏️ Edit</button>'
+    +   '<button class="btn-delete" onclick="confirmDelete(' + vid + ')">🗑 Delete</button>'
+    + '</div></td>'
+    + '</tr>';
+}
+
+// ══════════════════════════════════════════════
+//  Build PAST table row (read-only)
+// ══════════════════════════════════════════════
+function buildPastRow(r) {
+  var vid   = r.id || r.vax_id;
+  var date  = r.date_given      || '—';
+  var by    = r.administered_by || '—';
+  var notes = r.notes           || '—';
+  return '<tr class="past-row row-new" id="past-row-' + vid + '">'
+    + '<td><span class="badge badge-gray">' + escH(r.last_name + ', ' + r.first_name) + '</span></td>'
+    + '<td>' + escH(r.vaccine_name) + '</td>'
+    + '<td>' + escH(date)           + '</td>'
+    + '<td>' + escH(by)             + '</td>'
+    + '<td>' + statusBadge(r.status, true) + '</td>'
+    + '<td>' + escH(notes)          + '</td>'
+    + '<td><span class="badge badge-green">Done</span></td>'
+    + '</tr>';
+}
+
+// ══════════════════════════════════════════════
+//  Update count label
+// ══════════════════════════════════════════════
+function updateActiveCount() {
+  var n = document.querySelectorAll('#active-tbody tr:not(.empty-row)').length;
+  var lbl = document.getElementById('active-count-label');
+  if (lbl) lbl.textContent = '(' + n + ' record' + (n !== 1 ? 's' : '') + ')';
+}
+
+// ══════════════════════════════════════════════
+//  Collapse / Expand sections
+// ══════════════════════════════════════════════
+function toggleSection(which) {
+  var body   = document.getElementById(which + '-body');
+  var toggle = document.getElementById(which + '-toggle');
+  var label  = toggle.querySelector('.toggle-label');
+  var isHidden = body.classList.contains('hidden');
+
+  if (isHidden) {
+    // Expand
+    body.style.maxHeight = body.scrollHeight + 'px';
+    body.classList.remove('hidden');
+    toggle.classList.remove('collapsed');
+    label.textContent = 'Collapse';
+    // After transition, allow natural height
+    setTimeout(function() { body.style.maxHeight = '9999px'; }, 360);
+  } else {
+    // Collapse — set explicit px first so transition works
+    body.style.maxHeight = body.scrollHeight + 'px';
+    requestAnimationFrame(function() {
+      body.classList.add('hidden');
+      body.style.maxHeight = '0';
+      toggle.classList.add('collapsed');
+      label.textContent = 'Expand';
+    });
+  }
+}
+
+// ══════════════════════════════════════════════
+//  ADD VACCINATION
+// ══════════════════════════════════════════════
+async function submitAdd() {
+  var btn = document.getElementById('btn-add-submit');
+  var uid  = document.getElementById('add-user_id').value;
+  var name = document.getElementById('add-vaccine_name').value.trim();
+
+  if (!uid)  { showToast('Please select a student.', 'error'); return; }
+  if (!name) { showToast('Vaccine name is required.', 'error'); return; }
+
+  btn.disabled = true; btn.classList.add('btn-loading');
+
+  try {
+    var res = await doAjax({
+      action:          'add',
+      user_id:         uid,
+      vaccine_name:    name,
+      date_given:      document.getElementById('add-date_given').value,
+      administered_by: document.getElementById('add-administered_by').value,
+      status:          document.getElementById('add-status').value,
+      notes:           document.getElementById('add-notes').value,
+    });
+
+    if (!res.ok) { showToast(res.msg, 'error'); btn.disabled=false; btn.classList.remove('btn-loading'); return; }
+
+    // Reset form
+    document.getElementById('add-user_id').value         = '';
+    document.getElementById('add-vaccine_name').value    = '';
+    document.getElementById('add-date_given').value      = '';
+    document.getElementById('add-administered_by').value = '';
+    document.getElementById('add-status').value          = 'Done';
+    document.getElementById('add-notes').value           = '';
+
+    showToast(res.msg || 'Vaccination record added!');
+
+    var r = res.row;
+
+    if (isPast(r)) {
+      // Goes to past table
+      var pastEmpty = document.getElementById('past-empty-row');
+      if (pastEmpty) pastEmpty.remove();
+      var pastTbody = document.getElementById('past-tbody');
+      pastTbody.insertAdjacentHTML('afterbegin', buildPastRow(r));
+    } else {
+      // Goes to active table
+      var activeEmpty = document.getElementById('active-empty-row');
+      if (activeEmpty) activeEmpty.remove();
+      var activeTbody = document.getElementById('active-tbody');
+      activeTbody.insertAdjacentHTML('afterbegin', buildActiveRow(r));
+      updateActiveCount();
+    }
+
+  } catch(err) {
+    showToast('Error: ' + err.message, 'error');
+  }
+
+  btn.disabled = false; btn.classList.remove('btn-loading');
+}
+
+// ══════════════════════════════════════════════
+//  DELETE VACCINATION (active rows only)
+// ══════════════════════════════════════════════
+async function confirmDelete(vid) {
+  if (!confirm('Delete this vaccination record? This cannot be undone.')) return;
+
+  try {
+    var res = await doAjax({ action: 'delete', vax_id: vid });
+    if (!res.ok) { showToast(res.msg, 'error'); return; }
+
+    var row = document.getElementById('row-' + vid);
+    if (row) {
+      row.style.transition = 'opacity .3s, transform .3s';
+      row.style.opacity = '0';
+      row.style.transform = 'translateX(20px)';
+      setTimeout(function() {
+        row.remove();
+        updateActiveCount();
+        if (!document.querySelector('#active-tbody tr:not(.empty-row)')) {
+          document.getElementById('active-tbody').innerHTML =
+            '<tr class="empty-row" id="active-empty-row"><td colspan="7">No active vaccination records found.</td></tr>';
+        }
+      }, 320);
+    }
+    showToast(res.msg || 'Record deleted.');
+  } catch(err) {
+    showToast('Error: ' + err.message, 'error');
+  }
+}
+
+// ══════════════════════════════════════════════
+//  EDIT MODAL — open (active rows only)
+// ══════════════════════════════════════════════
+function openEdit(vid) {
+  var row = document.getElementById('row-' + vid);
+  if (!row) { showToast('Row not found — try refreshing the page.', 'error'); return; }
+
+  document.getElementById('edit-vax_id').value = vid;
+
+  var vaccine = row.querySelector('.cell-vaccine');
+  var dateEl  = row.querySelector('.cell-date');
+  var adminby = row.querySelector('.cell-adminby');
+  var notesEl = row.querySelector('.cell-notes');
+
+  document.getElementById('edit-vaccine_name').value    = vaccine ? vaccine.textContent.trim() : '';
+  document.getElementById('edit-administered_by').value = adminby ? (adminby.textContent.trim() === '—' ? '' : adminby.textContent.trim()) : '';
+  document.getElementById('edit-notes').value           = notesEl ? (notesEl.textContent.trim() === '—' ? '' : notesEl.textContent.trim()) : '';
+
+  var dateText = dateEl ? dateEl.textContent.trim() : '';
+  document.getElementById('edit-date_given').value = (dateText && dateText !== '—') ? dateText : '';
+
+  var statusText = row.getAttribute('data-status') || 'Done';
+  var sel = document.getElementById('edit-status');
+  sel.value = statusText;
+  if (!sel.value) sel.value = 'Done';
+
+  document.getElementById('edit-modal').classList.add('open');
+  document.body.style.overflow = 'hidden';
+  document.getElementById('edit-vaccine_name').focus();
+}
+
+function closeEdit() {
+  document.getElementById('edit-modal').classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+// ══════════════════════════════════════════════
+//  EDIT MODAL — save
+//  If the updated date is now past, move the row
+//  from the active table to the past table.
+// ══════════════════════════════════════════════
+async function submitEdit() {
+  var btn     = document.getElementById('btn-edit-submit');
+  var vid     = document.getElementById('edit-vax_id').value;
+  var vaccine = document.getElementById('edit-vaccine_name').value.trim();
+
+  if (!vaccine) { showToast('Vaccine name is required.', 'error'); return; }
+
+  btn.disabled = true; btn.classList.add('btn-loading');
+
+  try {
+    var res = await doAjax({
+      action:          'edit',
+      vax_id:          vid,
+      vaccine_name:    vaccine,
+      date_given:      document.getElementById('edit-date_given').value,
+      administered_by: document.getElementById('edit-administered_by').value,
+      status:          document.getElementById('edit-status').value,
+      notes:           document.getElementById('edit-notes').value,
+    });
+
+    if (!res.ok) { showToast(res.msg, 'error'); btn.disabled=false; btn.classList.remove('btn-loading'); return; }
+
+    closeEdit();
+
+    var row = document.getElementById('row-' + vid);
+    var r   = res.row;
+
+    if (isPast(r)) {
+      // Date edited to past → move to past table, remove from active
+      if (row) {
+        row.style.transition = 'opacity .3s, transform .3s';
+        row.style.opacity = '0';
+        row.style.transform = 'translateX(20px)';
+        setTimeout(function() {
+          row.remove();
+          updateActiveCount();
+          if (!document.querySelector('#active-tbody tr:not(.empty-row)')) {
+            document.getElementById('active-tbody').innerHTML =
+              '<tr class="empty-row" id="active-empty-row"><td colspan="7">No active vaccination records found.</td></tr>';
+          }
+          // Add to past table
+          var pastEmpty = document.getElementById('past-empty-row');
+          if (pastEmpty) pastEmpty.remove();
+          document.getElementById('past-tbody').insertAdjacentHTML('afterbegin', buildPastRow(r));
+        }, 320);
+      }
+      showToast('Record saved and moved to Past Records.');
+    } else {
+      // Still active — update in place
+      showToast(res.msg || 'Record updated!');
+      if (row) {
+        row.insertAdjacentHTML('afterend', buildActiveRow(r));
+        row.remove();
+        var newRow = document.getElementById('row-' + vid);
+        if (newRow) {
+          newRow.classList.remove('row-new');
+          void newRow.offsetWidth;
+          newRow.classList.add('row-flash');
+        }
+      }
+    }
+
+  } catch(err) {
+    showToast('Error: ' + err.message, 'error');
+  }
+
+  btn.disabled = false; btn.classList.remove('btn-loading');
+}
+
+// ── Close modal on backdrop click / Escape ──
+document.getElementById('edit-modal').addEventListener('click', function(e) {
+  if (e.target === this) closeEdit();
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') closeEdit();
+});
+</script>
+
+<script>
+/* ── Canvas background (unchanged) ── */
 (function(){
 var c1=document.getElementById('c1'),x1=c1.getContext('2d');
 var c2=document.getElementById('c2'),x2=c2.getContext('2d');
@@ -347,11 +1001,11 @@ function drawAurora(ts){x1.clearRect(0,0,W,H);x1.fillStyle='#020c1b';x1.fillRect
 var net=[];
 function buildNet(){net=[];var n=Math.min(85,Math.floor(W*H/15000)),cols=['#38bdf8','#3b82f6','#6366f1','#22d3ee','#818cf8','#60a5fa'];for(var i=0;i<n;i++)net.push({x:Math.random()*W,y:Math.random()*H,vx:(Math.random()-.5)*.32,vy:(Math.random()-.5)*.32,r:.7+Math.random()*2.0,col:cols[Math.floor(Math.random()*cols.length)],ph:Math.random()*Math.PI*2,sp:.5+Math.random()*.9});}
 function hexToRgba(hex,a){var r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);return'rgba('+r+','+g+','+b+','+a+')';}
-function drawNet(dt){x2.save();net.forEach(function(p){p.x+=p.vx;p.y+=p.vy;if(p.x<0)p.x=W;if(p.x>W)p.x=0;if(p.y<0)p.y=H;if(p.y>H)p.y=0;p.ph+=dt*p.sp;});var maxD=168;for(var i=0;i<net.length;i++)for(var j=i+1;j<net.length;j++){var dx=net[i].x-net[j].x,dy=net[i].y-net[j].y,d=Math.sqrt(dx*dx+dy*dy);if(d<maxD){var a=(1-d/maxD)*.22;x2.beginPath();x2.moveTo(net[i].x,net[i].y);x2.lineTo(net[j].x,net[j].y);x2.strokeStyle=hexToRgba(net[i].col,a);x2.lineWidth=.55;x2.stroke();}}net.forEach(function(p){var g=(Math.sin(p.ph)+1)*.5,a=.30+g*.58;x2.beginPath();x2.arc(p.x,p.y,p.r+g*1.4,0,Math.PI*2);x2.fillStyle=hexToRgba(p.col,a);x2.shadowColor=p.col;x2.shadowBlur=9;x2.fill();x2.shadowBlur=0;});x2.restore();}
+function drawNet(dt){x2.save();net.forEach(function(p){p.x+=p.vx;p.y+=p.vy;if(p.x<0)p.x=W;if(p.x>W)p.x=0;if(p.y<0)p.y=H;if(p.y>H)p.y=0;p.ph+=dt*p.sp;});var maxD=168;for(var i=0;i<net.length;i++)for(var j=i+1;j<net.length;j++){var dx=net[i].x-net[j].x,dy=net[i].y-net[j].y,d=Math.sqrt(dx*dx+dy*dy);if(d<maxD){x2.beginPath();x2.moveTo(net[i].x,net[i].y);x2.lineTo(net[j].x,net[j].y);x2.strokeStyle=hexToRgba(net[i].col,(1-d/maxD)*.22);x2.lineWidth=.55;x2.stroke();}}net.forEach(function(p){var g=(Math.sin(p.ph)+1)*.5,a=.30+g*.58;x2.beginPath();x2.arc(p.x,p.y,p.r+g*1.4,0,Math.PI*2);x2.fillStyle=hexToRgba(p.col,a);x2.shadowColor=p.col;x2.shadowBlur=9;x2.fill();x2.shadowBlur=0;});x2.restore();}
 var vessels=[];
-function buildVessels(){vessels=[];function branch(x,y,angle,len,depth){if(depth<0||len<8)return;var ex=x+Math.cos(angle)*len,ey=y+Math.sin(angle)*len,cp1x=x+Math.cos(angle-.25)*len*.5,cp1y=y+Math.sin(angle-.25)*len*.5;vessels.push({x1:x,y1:y,x2:ex,y2:ey,cp1x,cp1y,a:.10+depth*.09,w:.4+depth*.5,phase:Math.random()*Math.PI*2});branch(ex,ey,angle-.38,len*.68,depth-1);branch(ex,ey,angle+.35,len*.62,depth-1);if(depth>2)branch(ex,ey,angle+.08,len*.55,depth-2);}branch(W*.02,H*.3,-.18,H*.18,5);branch(W*.02,H*.6,.22,H*.16,4);branch(W*.02,H*.8,-.10,H*.12,4);}
+function buildVessels(){vessels=[];function branch(x,y,angle,len,depth){if(depth<0||len<8)return;var ex=x+Math.cos(angle)*len,ey=y+Math.sin(angle)*len,cp1x=x+Math.cos(angle-.25)*len*.5,cp1y=y+Math.sin(angle-.25)*len*.5;vessels.push({x1:x,y1:y,x2:ex,y2:ey,cp1x:cp1x,cp1y:cp1y,a:.10+depth*.09,w:.4+depth*.5,phase:Math.random()*Math.PI*2});branch(ex,ey,angle-.38,len*.68,depth-1);branch(ex,ey,angle+.35,len*.62,depth-1);if(depth>2)branch(ex,ey,angle+.08,len*.55,depth-2);}branch(W*.02,H*.3,-.18,H*.18,5);branch(W*.02,H*.6,.22,H*.16,4);branch(W*.02,H*.8,-.10,H*.12,4);}
 function drawVessels(){x2.save();vessels.forEach(function(v){var pulse=.7+.3*Math.sin(T*1.8+v.phase);x2.beginPath();x2.moveTo(v.x1,v.y1);x2.quadraticCurveTo(v.cp1x,v.cp1y,v.x2,v.y2);x2.strokeStyle='rgba(56,189,248,'+(v.a*pulse)+')';x2.lineWidth=v.w;x2.stroke();var frac=((T*.3+v.phase)%1),tx=v.x1+(v.x2-v.x1)*frac,ty=v.y1+(v.y2-v.y1)*frac;x2.beginPath();x2.arc(tx,ty,2.2,0,Math.PI*2);x2.fillStyle='rgba(96,165,250,'+(v.a*2.2)+')';x2.fill();});x2.restore();}
-function drawDNA(){var hx=W*.88,ht=H*.04,hl=H*.92,amp=30,steps=110,ph=T*.95;x2.save();var p1=null,p2=null;for(var i=0;i<=steps;i++){var fr=i/steps,y=ht+fr*hl,a1=fr*Math.PI*9+ph,a2=a1+Math.PI,x1v=hx+Math.sin(a1)*amp,x2v=hx+Math.sin(a2)*amp,d1=(Math.sin(a1)+1)*.5,d2=(Math.sin(a2)+1)*.5;if(p1){x2.beginPath();x2.moveTo(p1.x,p1.y);x2.lineTo(x1v,y);x2.strokeStyle='rgba(56,189,248,'+(.16+d1*.55)+')';x2.lineWidth=1.7;x2.stroke();}if(p2){x2.beginPath();x2.moveTo(p2.x,p2.y);x2.lineTo(x2v,y);x2.strokeStyle='rgba(99,102,241,'+(.16+d2*.55)+')';x2.lineWidth=1.7;x2.stroke();}if(i%10===0){x2.beginPath();x2.moveTo(x1v,y);x2.lineTo(x2v,y);x2.strokeStyle='rgba(34,211,238,'+(Math.min(d1,d2)*.55)+')';x2.lineWidth=.9;x2.stroke();x2.beginPath();x2.arc(x1v,y,2.3,0,Math.PI*2);x2.fillStyle='rgba(56,189,248,'+(d1*.8+.14)+')';x2.fill();x2.beginPath();x2.arc(x2v,y,2.3,0,Math.PI*2);x2.fillStyle='rgba(99,102,241,'+(d2*.8+.14)+')';x2.fill();}p1={x:x1v,y};p2={x:x2v,y};}x2.restore();}
+function drawDNA(){var hx=W*.88,ht=H*.04,hl=H*.92,amp=30,steps=110,ph=T*.95;x2.save();var p1=null,p2=null;for(var i=0;i<=steps;i++){var fr=i/steps,y=ht+fr*hl,a1=fr*Math.PI*9+ph,a2=a1+Math.PI,x1v=hx+Math.sin(a1)*amp,x2v=hx+Math.sin(a2)*amp,d1=(Math.sin(a1)+1)*.5,d2=(Math.sin(a2)+1)*.5;if(p1){x2.beginPath();x2.moveTo(p1.x,p1.y);x2.lineTo(x1v,y);x2.strokeStyle='rgba(56,189,248,'+(.16+d1*.55)+')';x2.lineWidth=1.7;x2.stroke();}if(p2){x2.beginPath();x2.moveTo(p2.x,p2.y);x2.lineTo(x2v,y);x2.strokeStyle='rgba(99,102,241,'+(.16+d2*.55)+')';x2.lineWidth=1.7;x2.stroke();}if(i%10===0){x2.beginPath();x2.moveTo(x1v,y);x2.lineTo(x2v,y);x2.strokeStyle='rgba(34,211,238,'+(Math.min(d1,d2)*.55)+')';x2.lineWidth=.9;x2.stroke();x2.beginPath();x2.arc(x1v,y,2.3,0,Math.PI*2);x2.fillStyle='rgba(56,189,248,'+(d1*.8+.14)+')';x2.fill();x2.beginPath();x2.arc(x2v,y,2.3,0,Math.PI*2);x2.fillStyle='rgba(99,102,241,'+(d2*.8+.14)+')';x2.fill();}p1={x:x1v,y:y};p2={x:x2v,y:y};}x2.restore();}
 function ecg(p){p=((p%1)+1)%1;if(p<.10)return 0;if(p<.17)return Math.sin((p-.10)/.07*Math.PI)*.14;if(p<.28)return 0;if(p<.305)return-.09;if(p<.340)return 1.0;if(p<.368)return-.43;if(p<.400)return 0;if(p<.510)return Math.sin((p-.400)/.11*Math.PI)*.25;return 0;}
 var ecgR=[{yF:.20,amp:82,spd:.32,off:0.00,a:.72,w:2.1,col:'rgba(56,189,248,',core:'rgba(186,230,253,'},{yF:.52,amp:60,spd:.24,off:0.35,a:.48,w:1.6,col:'rgba(99,102,241,',core:'rgba(199,210,254,'},{yF:.80,amp:44,spd:.18,off:0.68,a:.30,w:1.2,col:'rgba(34,211,238,',core:'rgba(165,243,252,'}];
 function drawECG(){var period=W*.50;x3.save();ecgR.forEach(function(ln){var bY=H*ln.yF;x3.beginPath();x3.lineJoin='round';x3.lineCap='round';x3.shadowColor=ln.col+'1)';x3.shadowBlur=11;x3.strokeStyle=ln.col+ln.a+')';x3.lineWidth=ln.w;for(var px=0;px<=W;px+=1.5){var py=bY-ecg(px/period-T*ln.spd*.10+ln.off)*ln.amp;if(px===0)x3.moveTo(px,py);else x3.lineTo(px,py);}x3.stroke();x3.shadowBlur=0;x3.beginPath();x3.strokeStyle=ln.core+(ln.a*.52)+')';x3.lineWidth=ln.w*.38;for(var px2=0;px2<=W;px2+=1.5){var py2=bY-ecg(px2/period-T*ln.spd*.10+ln.off)*ln.amp;if(px2===0)x3.moveTo(px2,py2);else x3.lineTo(px2,py2);}x3.stroke();});x3.restore();}

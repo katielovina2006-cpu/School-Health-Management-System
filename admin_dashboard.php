@@ -24,9 +24,9 @@ try {
 }
 
 $user_id  = $_SESSION['user_id'];
-$admin    = $pdo->prepare("SELECT * FROM users WHERE id = ?");
-$admin->execute([$user_id]);
-$admin    = $admin->fetch();
+$adminQ   = $pdo->prepare("SELECT * FROM users WHERE id = ?");
+$adminQ->execute([$user_id]);
+$admin    = $adminQ->fetch();
 $fullname = trim(($admin['first_name'] ?? 'Admin') . ' ' . ($admin['last_name'] ?? ''));
 $initial  = strtoupper(substr($fullname, 0, 1)) ?: 'A';
 
@@ -49,6 +49,79 @@ $students = $pdo->query("SELECT u.id, u.first_name, u.last_name, u.username, u.c
     FROM users u
     WHERE u.role = 'student'
     ORDER BY u.last_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+
+// --- AJAX: fetch single student detail for modal ---
+if (isset($_GET['ajax_student']) && is_numeric($_GET['ajax_student'])) {
+    header('Content-Type: application/json');
+    $sid = (int)$_GET['ajax_student'];
+    $st = $pdo->prepare("SELECT * FROM users WHERE id = ? AND role = 'student'");
+    $st->execute([$sid]);
+    $stu = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$stu) { echo json_encode(['error'=>'Student not found']); exit; }
+    try { $hrQ = $pdo->prepare("SELECT * FROM health_records WHERE user_id = ? ORDER BY record_date DESC LIMIT 10"); $hrQ->execute([$sid]); $hrecs = $hrQ->fetchAll(PDO::FETCH_ASSOC); } catch(PDOException $e) { $hrecs = []; }
+    try { $vxQ = $pdo->prepare("SELECT * FROM vaccinations WHERE user_id = ? ORDER BY date_administered DESC LIMIT 10"); $vxQ->execute([$sid]); $vaxs = $vxQ->fetchAll(PDO::FETCH_ASSOC); } catch(PDOException $e) { $vaxs = []; }
+    try { $apQ = $pdo->prepare("SELECT * FROM appointments WHERE user_id = ? ORDER BY appointment_date DESC LIMIT 10"); $apQ->execute([$sid]); $apts = $apQ->fetchAll(PDO::FETCH_ASSOC); } catch(PDOException $e) { $apts = []; }
+    // FIX: use consistent keys that JS expects
+    echo json_encode([
+        'student'      => $stu,
+        'health'       => $hrecs,
+        'vaccinations' => $vaxs,
+        'appointments' => $apts
+    ]);
+    exit;
+}
+
+// --- AJAX: Edit student ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'edit_student') {
+    header('Content-Type: application/json');
+    $sid        = (int)($_POST['id'] ?? 0);
+    $first_name = trim($_POST['first_name'] ?? '');
+    $last_name  = trim($_POST['last_name'] ?? '');
+    $email      = trim($_POST['email'] ?? '');
+    $course     = trim($_POST['course'] ?? '');
+    $username   = trim($_POST['username'] ?? '');
+
+    if (!$sid || !$first_name || !$last_name) {
+        echo json_encode(['success' => false, 'message' => 'Name fields are required.']);
+        exit;
+    }
+    try {
+        $upd = $pdo->prepare("UPDATE users SET first_name=?, last_name=?, email=?, course=?, username=? WHERE id=? AND role='student'");
+        $upd->execute([$first_name, $last_name, $email, $course, $username, $sid]);
+        echo json_encode([
+            'success'    => true,
+            'message'    => 'Student updated successfully.',
+            'student'    => [
+                'id'         => $sid,
+                'first_name' => $first_name,
+                'last_name'  => $last_name,
+                'email'      => $email,
+                'course'     => $course,
+                'username'   => $username
+            ]
+        ]);
+    } catch (PDOException $e) {
+        echo json_encode(['success' => false, 'message' => 'Database error: ' . $e->getMessage()]);
+    }
+    exit;
+}
+
+// --- AJAX: Delete student ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_student') {
+    header('Content-Type: application/json');
+    $sid = (int)($_POST['id'] ?? 0);
+    if (!$sid) { echo json_encode(['success' => false, 'message' => 'Invalid student ID.']); exit; }
+    try {
+        $pdo->prepare("DELETE FROM health_records WHERE user_id = ?")->execute([$sid]);
+        $pdo->prepare("DELETE FROM vaccinations WHERE user_id = ?")->execute([$sid]);
+        $pdo->prepare("DELETE FROM appointments WHERE user_id = ?")->execute([$sid]);
+        $pdo->prepare("DELETE FROM users WHERE id = ? AND role = 'student'")->execute([$sid]);
+        echo json_encode(['success' => true, 'message' => 'Student deleted successfully.']);
+    } catch (PDOException $e) {
+        echo json_encode(['success' => false, 'message' => 'Database error: ' . $e->getMessage()]);
+    }
+    exit;
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -146,27 +219,101 @@ nav a:hover,nav a.active{color:#fff;background:rgba(99,102,241,.15);border-left-
 
 /* ── Table ── */
 .table-wrap{overflow-x:auto;}
-table{width:100%;border-collapse:collapse;min-width:500px;}
+table{width:100%;border-collapse:collapse;min-width:600px;}
 thead th{font-size:.68rem;letter-spacing:.10em;text-transform:uppercase;color:var(--muted);padding:9px 12px;border-bottom:1px solid rgba(99,102,241,.15);text-align:left;white-space:nowrap;}
+thead th:last-child{min-width:180px;}
 tbody tr{transition:background .15s;}
 tbody tr:hover{background:rgba(99,102,241,.08);}
 tbody td{padding:10px 12px;font-size:.84rem;color:rgba(255,255,255,.80);border-bottom:1px solid rgba(255,255,255,.04);vertical-align:middle;}
+tbody td:last-child{white-space:nowrap;}
 .empty-row td{text-align:center;color:rgba(255,255,255,.28);font-style:italic;padding:28px;}
 .badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:.70rem;font-weight:600;}
 .badge-blue{background:rgba(59,130,246,.18);color:#93c5fd;border:1px solid rgba(59,130,246,.22);}
 .badge-green{background:rgba(34,197,94,.18);color:#86efac;border:1px solid rgba(34,197,94,.22);}
 .badge-yellow{background:rgba(234,179,8,.18);color:#fde047;border:1px solid rgba(234,179,8,.22);}
-.btn-sm{padding:5px 12px;border:none;border-radius:6px;font-size:.75rem;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;transition:all .15s;}
+.btn-sm{padding:5px 10px;border:none;border-radius:6px;font-size:.72rem;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:4px;transition:all .15s;white-space:nowrap;line-height:1.3;}
 .btn-view{background:rgba(59,130,246,.18);color:#93c5fd;border:1px solid rgba(59,130,246,.28);}
 .btn-view:hover{background:rgba(59,130,246,.38);color:#fff;}
+.btn-edit{background:rgba(234,179,8,.16);color:#fde047;border:1px solid rgba(234,179,8,.28);}
+.btn-edit:hover{background:rgba(234,179,8,.34);color:#fff;}
+.btn-delete{background:rgba(239,68,68,.16);color:#fca5a5;border:1px solid rgba(239,68,68,.28);}
+.btn-delete:hover{background:rgba(239,68,68,.34);color:#fff;}
+.action-btns{display:flex;gap:5px;flex-wrap:nowrap;align-items:center;}
 .search-bar{width:100%;padding:9px 13px;background:rgba(255,255,255,.05);border:1px solid var(--border-i);border-radius:8px;color:#fff;font-size:.88rem;outline:none;margin-bottom:14px;transition:border-color .2s;font-family:'DM Sans',sans-serif;}
 .search-bar::placeholder{color:rgba(255,255,255,.32);}
 .search-bar:focus{border-color:#6366f1;background:rgba(99,102,241,.06);}
 
+/* ── Toast notification ── */
+.toast{position:fixed;bottom:28px;right:28px;z-index:9999;padding:12px 20px;border-radius:10px;font-size:.85rem;font-weight:600;display:flex;align-items:center;gap:10px;box-shadow:0 8px 32px rgba(0,0,0,.4);transform:translateY(80px);opacity:0;transition:all .35s cubic-bezier(.34,1.56,.64,1);pointer-events:none;}
+.toast.show{transform:translateY(0);opacity:1;}
+.toast-success{background:rgba(34,197,94,.18);border:1px solid rgba(34,197,94,.35);color:#86efac;}
+.toast-error{background:rgba(239,68,68,.18);border:1px solid rgba(239,68,68,.35);color:#fca5a5;}
+
+/* ── MODAL ── */
+.modal-bg{display:none;position:fixed;inset:0;z-index:900;background:rgba(2,8,22,.78);backdrop-filter:blur(6px);align-items:center;justify-content:center;}
+.modal-bg.show{display:flex;}
+.modal{background:rgba(4,15,44,.97);border:1px solid rgba(99,102,241,.35);border-radius:16px;width:min(860px,94vw);max-height:88vh;overflow-y:auto;position:relative;box-shadow:0 0 60px rgba(99,102,241,.25),0 0 120px rgba(56,189,248,.10);}
+.modal::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,rgba(56,189,248,.9),rgba(99,102,241,.9),rgba(34,211,238,.9),transparent);border-radius:16px 16px 0 0;}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:20px 24px 16px;border-bottom:1px solid rgba(99,102,241,.15);}
+.modal-head h2{font-family:'Playfair Display',serif;font-size:1.15rem;color:#fff;display:flex;align-items:center;gap:10px;}
+.modal-close{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:rgba(255,255,255,.6);border-radius:8px;width:32px;height:32px;font-size:1.1rem;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .15s;flex-shrink:0;}
+.modal-close:hover{background:rgba(220,50,50,.2);border-color:rgba(255,100,100,.3);color:#fca5a5;}
+.modal-body{padding:20px 24px 24px;}
+.modal-loading{text-align:center;padding:48px 0;color:var(--muted);font-size:.88rem;}
+.modal-error{text-align:center;padding:32px 0;color:#fca5a5;font-size:.88rem;}
+.stu-profile{display:grid;grid-template-columns:auto 1fr;gap:18px;align-items:center;margin-bottom:20px;padding:16px 18px;background:rgba(99,102,241,.07);border:1px solid rgba(99,102,241,.16);border-radius:12px;}
+.stu-avatar{width:60px;height:60px;border-radius:50%;background:linear-gradient(135deg,#3b82f6,#6366f1);display:flex;align-items:center;justify-content:center;font-size:1.5rem;font-weight:700;color:#fff;box-shadow:0 0 0 3px rgba(99,102,241,.3);}
+.stu-info h3{font-size:1.05rem;font-weight:600;color:#fff;margin-bottom:4px;}
+.stu-meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;}
+.stu-meta span{font-size:.72rem;color:rgba(255,255,255,.55);background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);border-radius:20px;padding:2px 10px;}
+.modal-tabs{display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid rgba(99,102,241,.14);padding-bottom:0;}
+.tab-btn{padding:8px 16px;font-size:.78rem;font-weight:600;background:none;border:none;color:rgba(255,255,255,.45);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;transition:all .2s;font-family:'DM Sans',sans-serif;}
+.tab-btn.active{color:#a5b4fc;border-bottom-color:#6366f1;}
+.tab-btn:hover{color:rgba(255,255,255,.75);}
+.tab-pane{display:none;}
+.tab-pane.active{display:block;}
+.mini-table{width:100%;border-collapse:collapse;font-size:.81rem;}
+.mini-table th{font-size:.65rem;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);padding:7px 10px;border-bottom:1px solid rgba(99,102,241,.13);text-align:left;}
+.mini-table td{padding:8px 10px;color:rgba(255,255,255,.78);border-bottom:1px solid rgba(255,255,255,.04);vertical-align:top;}
+.mini-table tr:last-child td{border-bottom:none;}
+.mini-table tr:hover td{background:rgba(99,102,241,.07);}
+.no-data{text-align:center;padding:28px;color:rgba(255,255,255,.28);font-size:.82rem;font-style:italic;}
+.pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:.68rem;font-weight:600;}
+.pill-pending{background:rgba(234,179,8,.16);color:#fde047;border:1px solid rgba(234,179,8,.22);}
+.pill-approved,.pill-completed{background:rgba(34,197,94,.16);color:#86efac;border:1px solid rgba(34,197,94,.22);}
+.pill-cancelled,.pill-rejected{background:rgba(239,68,68,.16);color:#fca5a5;border:1px solid rgba(239,68,68,.22);}
+
+/* ── Edit Modal ── */
+.edit-modal{background:rgba(4,15,44,.98);border:1px solid rgba(234,179,8,.30);border-radius:16px;width:min(520px,94vw);position:relative;box-shadow:0 0 60px rgba(234,179,8,.15);}
+.edit-modal::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,rgba(234,179,8,.9),rgba(251,191,36,.9),transparent);border-radius:16px 16px 0 0;}
+.form-group{margin-bottom:14px;}
+.form-label{display:block;font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.55);margin-bottom:6px;font-weight:600;}
+.form-input{width:100%;padding:9px 13px;background:rgba(255,255,255,.06);border:1px solid rgba(99,102,241,.25);border-radius:8px;color:#fff;font-size:.88rem;font-family:'DM Sans',sans-serif;outline:none;transition:border-color .2s;}
+.form-input:focus{border-color:#fde047;background:rgba(234,179,8,.05);}
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.modal-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:20px;padding-top:16px;border-top:1px solid rgba(99,102,241,.12);}
+.btn-save{padding:9px 22px;background:linear-gradient(135deg,rgba(234,179,8,.25),rgba(251,191,36,.18));border:1px solid rgba(234,179,8,.40);color:#fde047;border-radius:8px;font-size:.84rem;font-weight:700;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .2s;}
+.btn-save:hover{background:linear-gradient(135deg,rgba(234,179,8,.40),rgba(251,191,36,.30));color:#fff;}
+.btn-save:disabled{opacity:.5;cursor:not-allowed;}
+.btn-cancel{padding:9px 18px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:rgba(255,255,255,.55);border-radius:8px;font-size:.84rem;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .2s;}
+.btn-cancel:hover{background:rgba(255,255,255,.12);color:#fff;}
+
+/* ── Confirm Delete Modal ── */
+.confirm-modal{background:rgba(4,15,44,.98);border:1px solid rgba(239,68,68,.30);border-radius:16px;width:min(420px,94vw);position:relative;box-shadow:0 0 60px rgba(239,68,68,.15);}
+.confirm-modal::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,rgba(239,68,68,.9),rgba(248,113,113,.9),transparent);border-radius:16px 16px 0 0;}
+.confirm-body{padding:28px 26px 24px;text-align:center;}
+.confirm-icon{font-size:2.8rem;margin-bottom:12px;}
+.confirm-title{font-family:'Playfair Display',serif;font-size:1.1rem;color:#fff;margin-bottom:8px;}
+.confirm-text{font-size:.84rem;color:rgba(255,255,255,.55);line-height:1.55;margin-bottom:22px;}
+.confirm-name{color:#fca5a5;font-weight:600;}
+.btn-confirm-delete{padding:10px 26px;background:linear-gradient(135deg,rgba(239,68,68,.28),rgba(220,38,38,.20));border:1px solid rgba(239,68,68,.45);color:#fca5a5;border-radius:8px;font-size:.86rem;font-weight:700;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .2s;}
+.btn-confirm-delete:hover{background:linear-gradient(135deg,rgba(239,68,68,.45),rgba(220,38,38,.35));color:#fff;}
+.btn-confirm-delete:disabled{opacity:.5;cursor:not-allowed;}
+
 /* ── Responsive ── */
 @media(max-width:1200px){.stat-row{grid-template-columns:repeat(3,1fr);}}
-@media(max-width:900px){.stat-row{grid-template-columns:repeat(2,1fr);}.sidebar{transform:translateX(-100%);}.sidebar.open{transform:translateX(0);}.main{margin-left:0;padding:20px 14px;padding-top:60px;}.hamburger{display:flex;}}
-@media(max-width:560px){.stat-row{grid-template-columns:1fr 1fr;}}
+@media(max-width:900px){.stat-row{grid-template-columns:repeat(2,1fr);}.sidebar{transform:translateX(-100%);}.sidebar.open{transform:translateX(0);}.main{margin-left:0;padding:20px 14px;padding-top:60px;}.hamburger{display:flex;}.stu-profile{grid-template-columns:1fr;}.form-row{grid-template-columns:1fr;}}
+@media(max-width:560px){.stat-row{grid-template-columns:1fr 1fr;}.modal-tabs{flex-wrap:wrap;}}
 </style>
 </head>
 <body>
@@ -177,6 +324,9 @@ tbody td{padding:10px 12px;font-size:.84rem;color:rgba(255,255,255,.80);border-b
 <div class="son s1"></div><div class="son s2"></div><div class="son s3"></div><div class="son s4"></div><div class="son s5"></div><div class="son s6"></div>
 <div class="cw"><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div><div class="mc"></div></div>
 <div class="or or1"></div><div class="or or2"></div><div class="or or3"></div><div class="or or4"></div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
 
 <button class="hamburger" id="hamburger" onclick="toggleSidebar()"><span></span><span></span><span></span></button>
 
@@ -212,7 +362,7 @@ tbody td{padding:10px 12px;font-size:.84rem;color:rgba(255,255,255,.80);border-b
 
   <div class="section-label">📊 System Overview</div>
   <div class="stat-row">
-    <div class="stat-card"><div class="stat-label">Total Students</div><div class="stat-value"><?= $total_students ?></div><div class="stat-sub">Registered</div></div>
+    <div class="stat-card"><div class="stat-label">Total Students</div><div class="stat-value" id="stat-students"><?= $total_students ?></div><div class="stat-sub">Registered</div></div>
     <div class="stat-card"><div class="stat-label">Health Records</div><div class="stat-value"><?= $total_records ?></div><div class="stat-sub">All records</div></div>
     <div class="stat-card"><div class="stat-label">Vaccinations</div><div class="stat-value"><?= $total_vax ?></div><div class="stat-sub">On file</div></div>
     <div class="stat-card"><div class="stat-label">Pending Appts.</div><div class="stat-value"><?= $total_pending ?></div><div class="stat-sub">Awaiting action</div></div>
@@ -222,24 +372,47 @@ tbody td{padding:10px 12px;font-size:.84rem;color:rgba(255,255,255,.80);border-b
   <!-- Student Directory -->
   <div class="section-label">👨‍🎓 All Students</div>
   <div class="card" style="margin-bottom:0;">
-    <div class="card-title">Student Directory <span style="font-size:.80rem;font-weight:400;color:var(--muted);font-family:'DM Sans',sans-serif;">(<?= count($students) ?> registered)</span></div>
+    <div class="card-title">Student Directory <span id="student-count-label" style="font-size:.80rem;font-weight:400;color:var(--muted);font-family:'DM Sans',sans-serif;">(<?= count($students) ?> registered)</span></div>
     <input class="search-bar" type="text" id="studentSearch" placeholder="🔍 Search by name, course, username..." onkeyup="filterStudents()">
     <div class="table-wrap">
       <table id="studentTable">
-        <thead><tr><th>Name</th><th>Course</th><th>Username</th><th>Email</th><th>Records</th><th>Vaccinations</th><th>Appts.</th><th>Action</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Course</th>
+            <th>Username</th>
+            <th>Email</th>
+            <th>Records</th>
+            <th>Vaccinations</th>
+            <th>Appointments</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
         <tbody>
           <?php if (empty($students)): ?>
             <tr class="empty-row"><td colspan="8">No students registered yet.</td></tr>
           <?php else: foreach ($students as $s): ?>
-            <tr>
-              <td style="white-space:nowrap;"><?= htmlspecialchars($s['first_name'] . ' ' . $s['last_name']) ?></td>
-              <td><?= htmlspecialchars($s['course'] ?? '—') ?></td>
-              <td><?= htmlspecialchars($s['username'] ?? '—') ?></td>
-              <td><?= htmlspecialchars($s['email'] ?? '—') ?></td>
+            <tr id="row-<?= (int)$s['id'] ?>"
+                data-id="<?= (int)$s['id'] ?>"
+                data-first="<?= htmlspecialchars($s['first_name'], ENT_QUOTES) ?>"
+                data-last="<?= htmlspecialchars($s['last_name'], ENT_QUOTES) ?>"
+                data-email="<?= htmlspecialchars($s['email'] ?? '', ENT_QUOTES) ?>"
+                data-course="<?= htmlspecialchars($s['course'] ?? '', ENT_QUOTES) ?>"
+                data-username="<?= htmlspecialchars($s['username'] ?? '', ENT_QUOTES) ?>">
+              <td class="col-name"><?= htmlspecialchars($s['first_name'] . ' ' . $s['last_name']) ?></td>
+              <td class="col-course"><?= htmlspecialchars($s['course'] ?? '—') ?></td>
+              <td class="col-username"><?= htmlspecialchars($s['username'] ?? '—') ?></td>
+              <td class="col-email"><?= htmlspecialchars($s['email'] ?? '—') ?></td>
               <td><span class="badge badge-blue"><?= $s['rec_count'] ?></span></td>
               <td><span class="badge badge-green"><?= $s['vax_count'] ?></span></td>
               <td><span class="badge badge-yellow"><?= $s['apt_count'] ?></span></td>
-              <td><a href="admin_view_student.php?id=<?= $s['id'] ?>" class="btn-sm btn-view">View →</a></td>
+              <td>
+                <div class="action-btns">
+                  <button class="btn-sm btn-view" onclick="openStudent(this)">👁 View</button>
+                  <button class="btn-sm btn-edit" onclick="openEdit(this)">✏️ Edit</button>
+                  <button class="btn-sm btn-delete" onclick="openDelete(this)">🗑 Del</button>
+                </div>
+              </td>
             </tr>
           <?php endforeach; endif; ?>
         </tbody>
@@ -249,11 +422,374 @@ tbody td{padding:10px 12px;font-size:.84rem;color:rgba(255,255,255,.80);border-b
 
 </main>
 
+<!-- ── View Student Modal ── -->
+<div class="modal-bg" id="studentModal" onclick="closeOnBg(event,'studentModal')">
+  <div class="modal" id="modalBox">
+    <div class="modal-head">
+      <h2>👤 <span id="modalTitle">Student Profile</span></h2>
+      <button class="modal-close" onclick="closeModal('studentModal')">✕</button>
+    </div>
+    <div class="modal-body" id="modalBody">
+      <div class="modal-loading">Loading student data…</div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Edit Student Modal ── -->
+<div class="modal-bg" id="editModal" onclick="closeOnBg(event,'editModal')">
+  <div class="edit-modal">
+    <div class="modal-head">
+      <h2>✏️ Edit Student</h2>
+      <button class="modal-close" onclick="closeModal('editModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="edit_id">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">First Name</label>
+          <input type="text" class="form-input" id="edit_first_name" placeholder="First name">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Last Name</label>
+          <input type="text" class="form-input" id="edit_last_name" placeholder="Last name">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Username</label>
+        <input type="text" class="form-input" id="edit_username" placeholder="Username">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Email</label>
+        <input type="email" class="form-input" id="edit_email" placeholder="Email address">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Course</label>
+        <input type="text" class="form-input" id="edit_course" placeholder="Course / program">
+      </div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeModal('editModal')">Cancel</button>
+        <button class="btn-save" id="btn-save-edit" onclick="saveEdit()">💾 Save Changes</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Confirm Delete Modal ── -->
+<div class="modal-bg" id="deleteModal" onclick="closeOnBg(event,'deleteModal')">
+  <div class="confirm-modal">
+    <div class="confirm-body">
+      <div class="confirm-icon">⚠️</div>
+      <div class="confirm-title">Delete Student?</div>
+      <div class="confirm-text">
+        You are about to permanently delete<br>
+        <span class="confirm-name" id="deleteName"></span><br><br>
+        This will also remove all their health records, vaccinations, and appointments. This action <strong>cannot be undone</strong>.
+      </div>
+      <input type="hidden" id="delete_id">
+      <div style="display:flex;gap:10px;justify-content:center;">
+        <button class="btn-cancel" onclick="closeModal('deleteModal')">Cancel</button>
+        <button class="btn-confirm-delete" id="btn-confirm-del" onclick="confirmDelete()">🗑️ Yes, Delete</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
-/* ── UI Helpers ── */
+/* ── Sidebar ── */
 function toggleSidebar(){document.getElementById('sidebar').classList.toggle('open');}
-document.addEventListener('click',function(e){var s=document.getElementById('sidebar'),h=document.getElementById('hamburger');if(window.innerWidth<=900&&!s.contains(e.target)&&!h.contains(e.target))s.classList.remove('open');});
-function filterStudents(){var v=document.getElementById('studentSearch').value.toLowerCase();document.querySelectorAll('#studentTable tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().includes(v)?'':'none';});}
+document.addEventListener('click',function(e){
+  var s=document.getElementById('sidebar'),h=document.getElementById('hamburger');
+  if(window.innerWidth<=900&&!s.contains(e.target)&&!h.contains(e.target))s.classList.remove('open');
+});
+
+/* ── Search ── */
+function filterStudents(){
+  var v=document.getElementById('studentSearch').value.toLowerCase();
+  document.querySelectorAll('#studentTable tbody tr').forEach(function(r){
+    r.style.display=r.textContent.toLowerCase().includes(v)?'':'none';
+  });
+}
+
+/* ── Toast ── */
+var toastTimer=null;
+function showToast(msg, type) {
+  var t = document.getElementById('toast');
+  t.textContent = (type === 'success' ? '✅ ' : '❌ ') + msg;
+  t.className = 'toast toast-' + type + ' show';
+  if(toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 3500);
+}
+
+/* ── Modal helpers ── */
+function closeModal(id) {
+  document.getElementById(id).classList.remove('show');
+  document.body.style.overflow = '';
+}
+function openModalBg(id) {
+  document.getElementById(id).classList.add('show');
+  document.body.style.overflow = 'hidden';
+}
+function closeOnBg(e, id) {
+  if (e.target === document.getElementById(id)) closeModal(id);
+}
+document.addEventListener('keydown', function(e){
+  if (e.key === 'Escape') {
+    ['studentModal','editModal','deleteModal'].forEach(function(id){ closeModal(id); });
+  }
+});
+
+/* ── Get row data from data attributes (avoids escaping bugs) ── */
+function getRowData(btn) {
+  return btn.closest('tr');
+}
+
+/* ── VIEW Modal ── */
+function openStudent(btn) {
+  var row = getRowData(btn);
+  var id   = row.dataset.id;
+  var name = row.dataset.first + ' ' + row.dataset.last;
+  document.getElementById('modalTitle').textContent = name;
+  document.getElementById('modalBody').innerHTML = '<div class="modal-loading">⏳ Loading student data…</div>';
+  openModalBg('studentModal');
+
+  fetch('admin_dashboard.php?ajax_student=' + id)
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (d.error) {
+        document.getElementById('modalBody').innerHTML = '<div class="modal-error">⚠️ ' + esc(d.error) + '</div>';
+        return;
+      }
+      renderModal(d);
+    })
+    .catch(function(){
+      document.getElementById('modalBody').innerHTML = '<div class="modal-error">⚠️ Failed to load student data.</div>';
+    });
+}
+
+/* ── Tab switching (works on dynamically created tabs) ── */
+function switchTab(name) {
+  document.querySelectorAll('#modalBody .tab-btn').forEach(function(b){
+    b.classList.toggle('active', b.dataset.tab === name);
+  });
+  document.querySelectorAll('#modalBody .tab-pane').forEach(function(p){
+    p.classList.toggle('active', p.id === 'tab-' + name);
+  });
+}
+
+/* ── HTML escape helper ── */
+function esc(v) {
+  if (v === null || v === undefined || v === '') return '—';
+  return String(v)
+    .replace(/&/g,'&amp;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#039;');
+}
+
+function statusPill(s) {
+  if (!s) return '—';
+  var cls = s.toLowerCase().replace(/\s+/g,'-');
+  return '<span class="pill pill-'+cls+'">'+esc(s)+'</span>';
+}
+
+function renderModal(d) {
+  var stu = d.student;
+  var initials = ((stu.first_name||'')[0]||'').toUpperCase() + ((stu.last_name||'')[0]||'').toUpperCase();
+
+  var profile = '<div class="stu-profile">'
+    + '<div class="stu-avatar">' + esc(initials) + '</div>'
+    + '<div class="stu-info">'
+    + '<h3>' + esc((stu.first_name||'') + ' ' + (stu.last_name||'')) + '</h3>'
+    + '<div style="font-size:.80rem;color:var(--muted);">' + esc(stu.email||'No email') + '</div>'
+    + '<div class="stu-meta">'
+    + (stu.course          ? '<span>📚 ' + esc(stu.course) + '</span>'          : '')
+    + (stu.username        ? '<span>👤 ' + esc(stu.username) + '</span>'        : '')
+    + (stu.gender          ? '<span>' + esc(stu.gender) + '</span>'              : '')
+    + (stu.birthdate       ? '<span>🎂 ' + esc(stu.birthdate) + '</span>'       : '')
+    + (stu.contact_number  ? '<span>📞 ' + esc(stu.contact_number) + '</span>'  : '')
+    + (stu.address         ? '<span>📍 ' + esc(stu.address) + '</span>'         : '')
+    + '</div></div></div>';
+
+  // FIX: use correct JSON keys returned by PHP
+  var healthRows = d.health        || [];
+  var vaxRows    = d.vaccinations  || [];
+  var aptRows    = d.appointments  || [];
+
+  var tabs = '<div class="modal-tabs">'
+    + '<button class="tab-btn active" data-tab="health"  onclick="switchTab(\'health\')">🩺 Health Records (' + healthRows.length + ')</button>'
+    + '<button class="tab-btn"        data-tab="vax"     onclick="switchTab(\'vax\')">💉 Vaccinations (' + vaxRows.length + ')</button>'
+    + '<button class="tab-btn"        data-tab="apts"    onclick="switchTab(\'apts\')">📅 Appointments (' + aptRows.length + ')</button>'
+    + '</div>';
+
+  // FIX: buildTable now takes explicit isFirst flag so only health tab starts active
+  function buildTable(rows, tabId, isFirst) {
+    var activeClass = isFirst ? ' active' : '';
+    if (!rows || rows.length === 0) {
+      return '<div id="tab-' + tabId + '" class="tab-pane' + activeClass + '">'
+           + '<div class="no-data">No records on file.</div></div>';
+    }
+    var keys = Object.keys(rows[0]).filter(function(k){ return k !== 'id' && k !== 'user_id'; });
+    var h = '<div id="tab-' + tabId + '" class="tab-pane' + activeClass + '">'
+          + '<table class="mini-table"><thead><tr>';
+    keys.forEach(function(k){
+      h += '<th>' + esc(k.replace(/_/g,' ')) + '</th>';
+    });
+    h += '</tr></thead><tbody>';
+    rows.forEach(function(r){
+      h += '<tr>';
+      keys.forEach(function(k){
+        h += (k === 'status')
+          ? '<td>' + statusPill(r[k]) + '</td>'
+          : '<td>' + esc(r[k]) + '</td>';
+      });
+      h += '</tr>';
+    });
+    h += '</tbody></table></div>';
+    return h;
+  }
+
+  document.getElementById('modalBody').innerHTML =
+    profile + tabs
+    + buildTable(healthRows, 'health', true)
+    + buildTable(vaxRows,    'vax',    false)
+    + buildTable(aptRows,    'apts',   false);
+}
+
+/* ── EDIT Modal ── */
+function openEdit(btn) {
+  var row = getRowData(btn);
+  document.getElementById('edit_id').value         = row.dataset.id;
+  document.getElementById('edit_first_name').value = row.dataset.first;
+  document.getElementById('edit_last_name').value  = row.dataset.last;
+  document.getElementById('edit_email').value      = row.dataset.email;
+  document.getElementById('edit_course').value     = row.dataset.course;
+  document.getElementById('edit_username').value   = row.dataset.username;
+  openModalBg('editModal');
+}
+
+function saveEdit() {
+  var saveBtn    = document.getElementById('btn-save-edit');
+  var id         = document.getElementById('edit_id').value;
+  var first_name = document.getElementById('edit_first_name').value.trim();
+  var last_name  = document.getElementById('edit_last_name').value.trim();
+  var email      = document.getElementById('edit_email').value.trim();
+  var course     = document.getElementById('edit_course').value.trim();
+  var username   = document.getElementById('edit_username').value.trim();
+
+  if (!first_name || !last_name) {
+    showToast('First and last name are required.', 'error');
+    return;
+  }
+
+  saveBtn.disabled = true;
+  saveBtn.textContent = '⏳ Saving…';
+
+  var fd = new FormData();
+  fd.append('action',     'edit_student');
+  fd.append('id',         id);
+  fd.append('first_name', first_name);
+  fd.append('last_name',  last_name);
+  fd.append('email',      email);
+  fd.append('course',     course);
+  fd.append('username',   username);
+
+  fetch('admin_dashboard.php', { method: 'POST', body: fd })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = '💾 Save Changes';
+
+      if (d.success) {
+        closeModal('editModal');
+        showToast(d.message, 'success');
+
+        // FIX: update ALL visible cells AND data-attributes so future edits/views reflect new values
+        var row = document.getElementById('row-' + id);
+        if (row) {
+          // Update displayed cells
+          row.querySelector('.col-name').textContent     = first_name + ' ' + last_name;
+          row.querySelector('.col-course').textContent   = course    || '—';
+          row.querySelector('.col-username').textContent = username  || '—';
+          row.querySelector('.col-email').textContent    = email     || '—';
+
+          // Update data-attributes so next Edit/View reads fresh values
+          row.dataset.first    = first_name;
+          row.dataset.last     = last_name;
+          row.dataset.email    = email;
+          row.dataset.course   = course;
+          row.dataset.username = username;
+        }
+      } else {
+        showToast(d.message || 'Failed to update.', 'error');
+      }
+    })
+    .catch(function(){
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = '💾 Save Changes';
+      showToast('Network error. Please try again.', 'error');
+    });
+}
+
+/* ── DELETE Modal ── */
+function openDelete(btn) {
+  var row = getRowData(btn);
+  document.getElementById('delete_id').value  = row.dataset.id;
+  document.getElementById('deleteName').textContent = row.dataset.first + ' ' + row.dataset.last;
+  openModalBg('deleteModal');
+}
+
+function confirmDelete() {
+  var delBtn = document.getElementById('btn-confirm-del');
+  var id     = document.getElementById('delete_id').value;
+
+  delBtn.disabled = true;
+  delBtn.textContent = '⏳ Deleting…';
+
+  var fd = new FormData();
+  fd.append('action', 'delete_student');
+  fd.append('id',     id);
+
+  fetch('admin_dashboard.php', { method: 'POST', body: fd })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      delBtn.disabled = false;
+      delBtn.innerHTML = '🗑️ Yes, Delete';
+
+      if (d.success) {
+        closeModal('deleteModal');
+        showToast(d.message, 'success');
+
+        // Remove row from DOM
+        var row = document.getElementById('row-' + id);
+        if (row) row.remove();
+
+        // FIX: count only real data rows (not the empty placeholder)
+        var remaining = document.querySelectorAll('#studentTable tbody tr:not(.empty-row)').length;
+
+        // Update counter label using the dedicated id
+        var label = document.getElementById('student-count-label');
+        if (label) label.textContent = '(' + remaining + ' registered)';
+
+        // Update stat card
+        var statEl = document.getElementById('stat-students');
+        if (statEl) statEl.textContent = remaining;
+
+        // Show empty state if no students left
+        if (remaining === 0) {
+          document.querySelector('#studentTable tbody').innerHTML =
+            '<tr class="empty-row"><td colspan="8">No students registered yet.</td></tr>';
+        }
+      } else {
+        showToast(d.message || 'Failed to delete.', 'error');
+      }
+    })
+    .catch(function(){
+      delBtn.disabled = false;
+      delBtn.innerHTML = '🗑️ Yes, Delete';
+      showToast('Network error. Please try again.', 'error');
+    });
+}
 
 /* ── Canvas Animation ── */
 (function(){

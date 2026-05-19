@@ -101,7 +101,7 @@ tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-b
 .btn-approve:hover{background:rgba(34,197,94,.35);}
 .btn-reject{padding:5px 12px;border:none;border-radius:7px;font-size:.78rem;font-weight:600;cursor:pointer;background:rgba(239,68,68,.2);color:#fca5a5;border:1px solid rgba(239,68,68,.3);}
 .btn-reject:hover{background:rgba(239,68,68,.35);}
-.alert-success{background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.30);color:#86efac;padding:12px 16px;border-radius:9px;font-size:.87rem;margin-bottom:20px;}
+.alert-success{background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.30);color:#86efac;padding:12px 16px;border-radius:9px;font-size:.87rem;margin-bottom:20px;transition:opacity 1s ease;}
 </style></head><body>
 
 <!-- BG LAYERS -->
@@ -131,11 +131,14 @@ tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-b
   </nav>
   <div class="sidebar-footer"><a href="logout.php" class="logout-btn">🚪 Logout</a></div>
 </aside>
+
 <main class="main">
   <div class="topbar"><h1>📅 Manage Appointments</h1></div>
   <div class="section">
     <div class="section-title">All Appointments</div>
-    <?php if ($success): ?><div class="alert-success"><?= $success ?></div><?php endif; ?>
+    <?php if ($success): ?>
+      <div class="alert-success" id="success-alert"><?= $success ?></div>
+    <?php endif; ?>
     <table>
       <thead><tr><th>Student</th><th>Username</th><th>Date</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
       <tbody>
@@ -166,6 +169,18 @@ tbody td{padding:12px 14px;font-size:.88rem;color:rgba(255,255,255,.80);border-b
     </table>
   </div>
 </main>
+
+<script>
+// Hide the success alert after 5 seconds
+var successAlert = document.getElementById('success-alert');
+if (successAlert) {
+  setTimeout(function() {
+    successAlert.style.opacity = '0';
+    setTimeout(function() { successAlert.style.display = 'none'; }, 1000);
+  }, 5000);
+}
+</script>
+
 <script>(function(){
 var c1=document.getElementById('c1'),x1=c1.getContext('2d');
 var c2=document.getElementById('c2'),x2=c2.getContext('2d');

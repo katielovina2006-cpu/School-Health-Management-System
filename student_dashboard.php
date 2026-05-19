@@ -203,21 +203,6 @@ tbody td{padding:10px 12px;font-size:.84rem;color:rgba(255,255,255,.80);border-b
     </div>
   </div>
 
-  <div class="section-label">📢 Latest Announcements</div>
-  <div class="card" style="margin-bottom:0;">
-    <div class="card-title">From the Clinic</div>
-    <?php if(empty($announcements)):?><p style="color:var(--muted);font-style:italic;font-size:.86rem;">No announcements at this time.</p>
-    <?php else:foreach($announcements as $ann):?>
-      <div class="ann-item">
-        <div class="ann-title-text"><?=htmlspecialchars($ann['title']??'')?></div>
-        <div class="ann-excerpt"><?=nl2br(htmlspecialchars(mb_substr($ann['body']??'',0,120)))?><?=(mb_strlen($ann['body']??'')>120?'…':'')?></div>
-        <div class="ann-date"><?=date('F j, Y · g:i A',strtotime($ann['created_at']??'now'))?></div>
-      </div>
-    <?php endforeach;endif;?>
-    <a href="student_announcements.php" class="view-all-link">View all announcements →</a>
-  </div>
-</main>
-
 <script>
 function toggleSidebar(){document.getElementById('sidebar').classList.toggle('open');}
 document.addEventListener('click',function(e){var s=document.getElementById('sidebar'),h=document.getElementById('hamburger');if(window.innerWidth<=900&&!s.contains(e.target)&&!h.contains(e.target))s.classList.remove('open');});
